@@ -14,6 +14,18 @@ export const DATA_DIR = path.resolve(
 
 /* ------------------------------------------------------------------ 响应头 */
 
+/**
+ * HSTS：只在真的跑 HTTPS 时开启（standalone.mjs 会在启用 TLS 后调用 setHsts）。
+ * 注意 HSTS 是按主机名生效、不区分端口的——一旦下发，同一域名下所有端口都会被
+ * 强制走 HTTPS，所以默认不包含 includeSubDomains / preload。
+ * 环境变量 FN_HSTS_MAX_AGE=0 可关闭。
+ */
+let hstsMaxAge = Math.max(0, Number(process.env.FN_HSTS_MAX_AGE || 0) || 0);
+
+export function setHsts(seconds) {
+  hstsMaxAge = Math.max(0, Number(seconds) || 0);
+}
+
 const BASE_HEADERS = {
   "X-Content-Type-Options": "nosniff",
   "X-Frame-Options": "DENY",
@@ -48,6 +60,11 @@ export const FILE_CSP =
 export function applySecurityHeaders(res, csp = "") {
   for (const [key, value] of Object.entries(BASE_HEADERS))
     res.setHeader(key, value);
+  if (hstsMaxAge > 0)
+    res.setHeader(
+      "Strict-Transport-Security",
+      `max-age=${hstsMaxAge}`,
+    );
   if (csp) res.setHeader("Content-Security-Policy", csp);
 }
 

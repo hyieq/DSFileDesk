@@ -20,17 +20,21 @@
 
 ## 部署（fnOS Docker）
 
-已部署目录 `/vol4/1000/docker/fnfiledesk`，容器 `fnfiledesk-web`，端口 `8092 → 1420`。
+已部署目录 `/vol4/1000/docker/fnfiledesk`，容器 `fnfiledesk-web`，端口 `8092 → 1420`，**以 HTTPS 提供服务**。
 
 浏览器访问：
 
 ```text
-http://192.168.3.3:8092/
+https://lanqiao.hyieq.org:8092/
 ```
+
+证书由 NAS 上的 acme.sh 用 Cloudflare DNS-01 签发并自动续期，挂在容器 `/certs`（只读），
+续期后服务端会在 60 秒内自动热加载，不需要重启。局域网内也可用 `https://192.168.3.3:8092/`
+访问，但证书不匹配 IP，浏览器会告警。
 
 首次打开会要求创建管理员账号（用户名 + 密码），之后用该账号登录。
 
-重建容器（新增卷时也要重建）：
+重建容器（新增卷、改挂载时也要重建；`container update` 只支持重启/内存/CPU，改不了挂载和 env）：
 
 ```bash
 fnos-cli --profile home --host 192.168.3.3 --port 5667 --tls-insecure \
@@ -40,12 +44,15 @@ fnos-cli --profile home --host 192.168.3.3 --port 5667 --tls-insecure \
   --start --restart \
   --port 8092:1420 \
   --mount /vol4/1000/docker/fnfiledesk:/app \
-  --mount /vol1:/mnt/vol1 \
-  --mount /vol4:/mnt/vol4 \
+  --mount /vol1/@team/Workshop:/mnt/Workshop \
+  --mount /vol1/1000/Photos/PhotosGallery:/mnt/LanqiaoGallery:ro \
+  --mount /vol1/1000/Tools/headscale/deploy/certs:/certs:ro \
   --env FN_MOUNT=/mnt \
   --env FN_UIDS=1000 \
   --env FN_DATA=/app/data \
   --env PORT=1420 \
+  --env FN_TLS_CERT=/certs/fullchain.pem \
+  --env FN_TLS_KEY=/certs/privkey.pem \
   --cmd node --cmd /app/server/standalone.mjs \
   --yes
 ```
@@ -54,7 +61,7 @@ fnos-cli --profile home --host 192.168.3.3 --port 5667 --tls-insecure \
 
 ```bash
 npm run build
-# 上传 dist/index.html、dist/assets/*、dist/preview.{html,js,css}、server/api.mjs、server/thumbs.mjs、server/standalone.mjs 到部署目录
+# 上传 dist/index.html、dist/assets/*、dist/preview.{html,js,css}、server/api.mjs、server/security.mjs、server/thumbs.mjs、server/standalone.mjs 到部署目录
 fnos-cli --profile home --host 192.168.3.3 --port 5667 --tls-insecure \
   docker container restart fnfiledesk-web --yes
 ```
@@ -77,6 +84,35 @@ fnos-cli --profile home --host 192.168.3.3 --port 5667 --tls-insecure \
 | `FN_DROP_PRIVILEGES` | `1` | 设为 `0` 关闭降权（卷文件属主不允许时用） |
 | `FN_TRUST_PROXY` | `0` | 置 1 时信任 `X-Forwarded-For` / `X-Forwarded-Proto`（放在反代后面才开） |
 | `FN_SECURE_COOKIE` | `0` | 置 1 时给会话 Cookie 加 `Secure`（必须已有 HTTPS） |
+| `FN_TLS_CERT` | 空 | 证书链路径（`fullchain.pem`）。与 `FN_TLS_KEY` 同时存在即以 HTTPS 启动 |
+| `FN_TLS_KEY` | 空 | 私钥路径（`privkey.pem`） |
+| `FN_TLS_PASSPHRASE` | 空 | 私钥口令，未加密的私钥不要设 |
+| `FN_TLS_RELOAD_MS` | `60000` | 证书 mtime 轮询间隔，续期后自动热加载，无需重启 |
+| `FN_HSTS_MAX_AGE` | `15552000` | HTTPS 模式下的 HSTS 有效期（秒），`0` 关闭 |
+
+### HTTPS
+
+设置 `FN_TLS_CERT` + `FN_TLS_KEY` 即以 HTTPS 启动；**两者都设了但读不出文件时进程会直接退出**，不会静默退回明文。
+
+```bash
+--mount /vol1/1000/Tools/headscale/deploy/certs:/certs:ro \
+--env FN_TLS_CERT=/certs/fullchain.pem \
+--env FN_TLS_KEY=/certs/privkey.pem \
+```
+
+要点：
+
+- 会话 Cookie 的 `Secure` 由 `req.socket.encrypted` 自动判定，不需要再设 `FN_SECURE_COOKIE`。
+- HSTS 按**主机名**生效、不区分端口，一旦下发，同一域名下所有端口都会被强制走 HTTPS；因此默认不带 `includeSubDomains` 和 `preload`，需要时用 `FN_HSTS_MAX_AGE=0` 关闭。
+- 证书文件在降权**之前**以 root 读取，所以私钥是 `0600 root` 也能启动；但热加载是以 `FN_RUN_UID`（默认 1000）身份读的，若要续期后自动生效，私钥需要对 1000 可读：
+
+```bash
+ls -l /vol1/1000/Tools/headscale/deploy/certs/   # 确认权限
+chmod 644 /vol1/1000/Tools/headscale/deploy/certs/{fullchain,privkey}.pem
+```
+
+- 暴露到公网前请自查：管理员密码强度、`FN_TRUST_PROXY` 保持关闭（直连时开着会允许伪造来源 IP 绕过登录限速）、以及是否真有必要把整个 `/vol1` `/vol4` 读写权限放到公网上。
+
 
 `data/` 里是 `users.json`（scrypt 哈希 + 会话版本号）、`secret`（Cookie 签名密钥）、`trash.json`（回收站索引）、`audit.log`（审计日志）和 `thumbs/`（缩略图缓存）。
 

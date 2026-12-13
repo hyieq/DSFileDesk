@@ -4,16 +4,90 @@
  * 容器里直接 `node /app/server/standalone.mjs` 即可。
  */
 import http from "node:http";
+import https from "node:https";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { handle, config, sweepTrash } from "./api.mjs";
-import { APP_CSP, applySecurityHeaders, dropPrivileges } from "./security.mjs";
+import {
+  APP_CSP,
+  applySecurityHeaders,
+  dropPrivileges,
+  setHsts,
+} from "./security.mjs";
 
-/* 先降权再做任何事：监听端口、读配置、写缩略图缓存都以普通用户身份进行 */
+/* ---------------------------------------------------------------- TLS 配置 */
+/*
+ * FN_TLS_CERT / FN_TLS_KEY 同时存在时以 HTTPS 启动；都不设但 <repo>/certs 下有
+ * fullchain.pem + privkey.pem 时自动启用，省得为了 TLS 重建带新挂载的容器。
+ * 证书文件在降权之前读取，避免私钥 0600 root 时普通用户读不到；
+ * 之后定时检查 mtime，acme.sh 续期并同步文件后自动热加载，无需重启。
+ */
+const here = path.dirname(fileURLToPath(import.meta.url));
+const autoCert = path.resolve(here, "..", "certs");
+
+function pickTlsPath(envValue, fallbackName) {
+  if (envValue) return envValue;
+  const guess = path.join(autoCert, fallbackName);
+  try {
+    return fs.statSync(guess).isFile() ? guess : "";
+  } catch {
+    return "";
+  }
+}
+
+const TLS_CERT = pickTlsPath(process.env.FN_TLS_CERT, "fullchain.pem");
+const TLS_KEY = pickTlsPath(process.env.FN_TLS_KEY, "privkey.pem");
+const TLS_ENABLED = Boolean(TLS_CERT && TLS_KEY);
+
+function readTls() {
+  return {
+    key: fs.readFileSync(TLS_KEY),
+    cert: fs.readFileSync(TLS_CERT),
+    passphrase: process.env.FN_TLS_PASSPHRASE || undefined,
+  };
+}
+
+let certStamp = 0;
+let initialTls = null;
+if (TLS_ENABLED) {
+  try {
+    initialTls = readTls();
+    certStamp = Math.max(
+      fs.statSync(TLS_CERT).mtimeMs,
+      fs.statSync(TLS_KEY).mtimeMs,
+    );
+  } catch (error) {
+    /* 配了证书却读不出来时绝不静默退回 HTTP：公网部署会以为自己是加密的 */
+    console.error(
+      `[FnFileDesk] 证书读取失败，拒绝以明文启动：${error?.message || error}`,
+    );
+    console.error(
+      `[FnFileDesk] 检查 ${TLS_CERT} / ${TLS_KEY} 是否存在、是否可被当前用户读取；` +
+        `确实要跑 HTTP 请移除 FN_TLS_CERT / FN_TLS_KEY`,
+    );
+    process.exit(1);
+  }
+}
+
+/* 降权：监听端口、读配置、写缩略图缓存都以普通用户身份进行 */
 const dropped = dropPrivileges();
 
-const here = path.dirname(fileURLToPath(import.meta.url));
+/* 只有在真的提供 HTTPS 时才下发 HSTS，默认 180 天，FN_HSTS_MAX_AGE=0 关闭 */
+if (TLS_ENABLED) {
+  const maxAge = process.env.FN_HSTS_MAX_AGE ?? 15552000;
+  setHsts(maxAge);
+  /* 起始证书是以 root 读的；这里确认降权后还能不能读到，决定续期能否自动生效 */
+  try {
+    fs.accessSync(TLS_KEY, fs.constants.R_OK);
+    console.log("[FnFileDesk] 私钥对运行用户可读，证书续期后可自动热加载");
+  } catch {
+    console.warn(
+      "[FnFileDesk] 私钥对运行用户不可读，证书续期后需要重启容器才会加载新证书",
+    );
+  }
+}
+
 const DIST = process.env.FN_DIST || path.resolve(here, "..", "dist");
 const PORT = Number(process.env.PORT || 1420);
 const HOST = process.env.HOST || "0.0.0.0";
@@ -88,7 +162,7 @@ function serveStatic(req, res) {
   res.end(body);
 }
 
-const server = http.createServer((req, res) => {
+function onRequest(req, res) {
   try {
     if (req.url?.startsWith("/api/")) {
       void handle(req, res).catch((error) => {
@@ -104,7 +178,47 @@ const server = http.createServer((req, res) => {
     if (!res.headersSent) res.writeHead(500);
     res.end();
   }
-});
+}
+
+const server = TLS_ENABLED
+  ? https.createServer(
+      {
+        key: initialTls.key,
+        cert: initialTls.cert,
+        passphrase: initialTls.passphrase,
+      },
+      onRequest,
+    )
+  : http.createServer(onRequest);
+
+/* 证书热加载：acme.sh 续期后自动生效，检查间隔默认 60s（FN_TLS_RELOAD_MS 可调） */
+if (TLS_ENABLED) {
+  const interval = Math.max(
+    1000,
+    Number(process.env.FN_TLS_RELOAD_MS || 60000) || 60000,
+  );
+  console.log(
+    `[FnFileDesk] 证书热加载每 ${Math.round(interval / 1000)}s 检查一次续期`,
+  );
+  const timer = setInterval(() => {
+    try {
+      const next = Math.max(
+        fs.statSync(TLS_CERT).mtimeMs,
+        fs.statSync(TLS_KEY).mtimeMs,
+      );
+      if (next === certStamp) return;
+      server.setSecureContext(readTls());
+      certStamp = next;
+      console.log("[FnFileDesk] 证书已重新加载");
+    } catch (error) {
+      /* 私钥若不是 uid 1000 可读，这里会失败；旧证书继续生效，不影响服务 */
+      console.error(
+        `[FnFileDesk] 证书重载失败（继续使用旧证书）：${error?.message || error}`,
+      );
+    }
+  }, interval);
+  timer.unref();
+}
 
 /* 兜底：任何漏网的异常都只记日志，绝不让进程退出（否则一条畸形请求就是一次拒绝服务） */
 process.on("uncaughtException", (error) => {
@@ -115,7 +229,9 @@ process.on("unhandledRejection", (reason) => {
 });
 
 server.listen(PORT, HOST, () => {
-  console.log(`[FnFileDesk] http://${HOST}:${PORT}`);
+  const scheme = TLS_ENABLED ? "https" : "http";
+  console.log(`[FnFileDesk] ${scheme}://${HOST}:${PORT}`);
+  if (TLS_ENABLED) console.log(`[FnFileDesk] TLS 证书 ${TLS_CERT}`);
   console.log(
     dropped
       ? `[FnFileDesk] 已降权运行 uid=${dropped.uid} gid=${dropped.gid}`

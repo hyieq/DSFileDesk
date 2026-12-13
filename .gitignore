@@ -12,3 +12,6 @@ src-tauri/gen/schemas/
 .dev-mnt/
 .dev-data/
 .workbuddy/
+
+# TLS 私钥与证书从不入库
+certs/
