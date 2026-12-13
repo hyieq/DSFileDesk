@@ -1,4 +1,6 @@
 //! LibVLC 3 ABI, dynamically linked so the decoder remains replaceable.
+#[cfg(test)]
+use crate::fnos::Session;
 use crate::{session, AppState, Result};
 use axum::{
     body::Body,
@@ -24,40 +26,57 @@ mod tests {
     async fn stream_proxy_forwards_ranges_hides_credentials_and_revokes() {
         let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", upstream.local_addr().unwrap());
-        let router = Router::new().route(
-            "/webapi/entry.cgi",
-            get(
-                |headers: HeaderMap,
-                 axum::extract::Query(q): axum::extract::Query<
-                    std::collections::HashMap<String, String>,
-                >| async move {
-                    assert_eq!(headers.get("range").unwrap(), "bytes=2-5");
-                    assert_eq!(q["_sid"], "secret-test");
-                    assert_eq!(q["path"], "[\"/video/中文.mkv\"]");
-                    Response::builder()
-                        .status(206)
-                        .header("content-range", "bytes 2-5/10")
-                        .header("accept-ranges", "bytes")
-                        .header("content-type", "video/x-matroska")
-                        .body(Body::from("2345"))
-                        .unwrap()
-                },
-            ),
-        );
+        let router = Router::new()
+            .route(
+                "/ogh/ac/h/multiple-download",
+                axum::routing::post(
+                    |headers: HeaderMap,
+                     axum::extract::Json(q): axum::extract::Json<serde_json::Value>| async move {
+                        assert_eq!(headers.get("authorization").unwrap(), "Bearer secret-test");
+                        assert_eq!(q["paths"][0], "/vol1/1000/中文.mkv");
+                        axum::Json(serde_json::json!({"token": "dl-token"}))
+                    },
+                ),
+            )
+            .route(
+                "/ogh/ac/h/multiple-download",
+                get(
+                    |headers: HeaderMap,
+                     axum::extract::Query(q): axum::extract::Query<
+                        std::collections::HashMap<String, String>,
+                    >| async move {
+                        assert_eq!(headers.get("range").unwrap(), "bytes=2-5");
+                        assert_eq!(q["token"], "dl-token");
+                        Response::builder()
+                            .status(206)
+                            .header("content-range", "bytes 2-5/10")
+                            .header("accept-ranges", "bytes")
+                            .header("content-type", "video/x-matroska")
+                            .body(Body::from("2345"))
+                            .unwrap()
+                    },
+                ),
+            );
         let server = tokio::spawn(async move {
             axum::serve(upstream, router).await.unwrap();
         });
-        let s = crate::synology::Session {
+        let s = Session {
             client: reqwest::Client::new(),
-            base,
-            sid: "secret-test".into(),
-            apis: serde_json::json!({"SYNO.FileStation.Download":{"path":"entry.cgi","minVersion":1,"maxVersion":2}}),
+            base: base.clone(),
+            access_token: "secret-test".into(),
+            refresh_token: String::new(),
+            secret: None,
+            si: None,
+            back_id: None,
+            uid: None,
+            username: None,
         };
         let cancel = CancellationToken::new();
-        let (url, proxy_server) = proxy(s, "/video/中文.mkv".into(), cancel.clone())
+        let (url, proxy_server) = proxy(s, "/vol1/1000/中文.mkv".into(), cancel.clone())
             .await
             .unwrap();
         assert!(!url.contains("secret-test"));
+        assert!(!url.contains("dl-token"));
         let client = reqwest::Client::new();
         let response = client
             .get(&url)
@@ -167,11 +186,37 @@ pub struct Status {
 }
 
 async fn proxy(
-    s: crate::synology::Session,
+    s: crate::fnos::Session,
     path: String,
     cancel: CancellationToken,
 ) -> Result<(String, tokio::task::JoinHandle<()>)> {
-    let (endpoint, version) = s.endpoint("SYNO.FileStation.Download")?;
+    let path = crate::fnos::validate_path(&path)?;
+    // Obtain a short-lived download token; it is kept server-side and never
+    // exposed to the WebView or the player.
+    let body = serde_json::json!({
+        "accessToken": s.access_token,
+        "paths": [path],
+        "noZipWhenSingleFile": true,
+    });
+    let response = crate::fnos::with_access_code(
+        s.client
+            .post(format!("{}/ogh/ac/h/multiple-download", s.base))
+            .bearer_auth(&s.access_token), &s)
+        .json(&body)
+        .timeout(std::time::Duration::from_secs(30))
+        .send()
+        .await
+        .map_err(crate::fnos::network)?;
+    let value: serde_json::Value = response.json().await.map_err(crate::fnos::network)?;
+    let download_token = value
+        .get("token")
+        .and_then(|v| v.as_str())
+        .ok_or("fnOS 未返回下载令牌，无法播放")?
+        .to_string();
+    let download_url = format!(
+        "{}/ogh/ac/h/multiple-download?token={}",
+        s.base, download_token
+    );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .map_err(|e| e.to_string())?;
@@ -182,20 +227,13 @@ async fn proxy(
     let app = Router::new().route(
         &route,
         get(move |headers: HeaderMap| {
-            let (s, path, endpoint, cancel) =
-                (s.clone(), path.clone(), endpoint.clone(), cancel.clone());
+            let (s, download_url, cancel) = (s.clone(), download_url.clone(), cancel.clone());
             async move {
                 if cancel.is_cancelled() {
                     return Response::builder().status(410).body(Body::empty()).unwrap();
                 }
-                let mut request = s.client.get(endpoint).query(&[
-                    ("api", "SYNO.FileStation.Download".to_owned()),
-                    ("version", version.to_string()),
-                    ("method", "download".into()),
-                    ("path", serde_json::json!([path]).to_string()),
-                    ("mode", "open".into()),
-                    ("_sid", s.sid.clone()),
-                ]);
+                let mut request = crate::fnos::with_access_code(
+                    s.client.get(download_url).bearer_auth(&s.access_token), &s);
                 if let Some(range) = headers.get("range") {
                     request = request.header("range", range);
                 }
@@ -208,7 +246,6 @@ async fn proxy(
                     Err(_) => return Response::builder().status(502).body(Body::empty()).unwrap(),
                 };
                 let status = response.status();
-                // DSM may return an authentication error as JSON with HTTP 200.
                 if response
                     .headers()
                     .get("content-type")

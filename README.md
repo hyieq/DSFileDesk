@@ -1,141 +1,188 @@
-# FileDesk
+# FnFileDesk
 
-面向 Synology DSM 7.2 的桌面文件管理客户端。Rust + Tauri 2 + React / TypeScript，优先 Windows，保留 macOS 扩展能力。
+面向飞牛 fnOS 的网页版文件管理器。前端 React / TypeScript，服务端是一个零依赖的 Node 进程：**把 fnOS 的卷直接挂进容器，用文件系统 API 读写**，不再走 OAuth 授权和 fnOS 接口。
 
-## 安装与更新
+> 账号由 FnFileDesk 自己维护（`users.json` + 签名 Cookie），登录一次后 30 天内免登录，容器重启也不会掉。
 
-当前版本为 v0.4.1。下载 [GitHub Release](https://github.com/hyieq/DSFileDesk/releases/latest) 中的 `FileDesk-0.4.1-windows-x64.msi` 并运行，安装包包含视频解码器及第三方许可信息。MSI 使用固定 UpgradeCode，后续新版可覆盖升级；账号保存在用户应用数据目录，密码由系统凭据库管理。
+## 架构
 
-打开左上角账号卡片，在账号窗口左下角点击“检查更新”。客户端通过 GitHub Releases 公共 API 检查正式版，按语义版本号比较，下载匹配的 Windows x64 MSI，验证长度与 SHA-256，随后可点击“安装更新”。安装将关闭客户端，存在文件传输任务时暂不允许安装。新版安装包在 GitHub 上随 Release 一起提供，仓库和 Release 必须可公开访问。SHA-256 优先读取 GitHub asset digest，兼容同一 Release 中的 `SHA256SUMS.txt`；软件目前未使用 Windows Authenticode 证书签名。
-
-GitHub 请求受限或网络失败会显示错误，可再次检查。预发布版本和旧版本不会作为更新安装；下载失败或校验失败的文件不能进入安装流程。
-
-已验证：前端生产构建、12 项前端测试、14 项 Rust 测试，覆盖模拟 DSM 上传鉴权与流式数据、更新版本比较、来源地址约束、摘要解析及篡改检测。真实 NAS 上传与原生视频画面仍需实机验收。
-
-## 单实例与托盘
-
-FileDesk 以单实例常驻运行。重复启动 EXE 时，新启动的进程直接退出，并显示、恢复及聚焦已有主窗口，不会重复登录 NAS。点窗口关闭按钮会隐藏到系统托盘，上传、下载及会话继续保留；单击托盘图标或右键选择“打开 FileDesk”可恢复窗口，右键选择“退出 FileDesk”可完全退出。
-
-本地可先退出已有客户端，然后运行 `./scripts/test-single-instance.ps1`，验证连续四次启动均退出重复进程，原始进程持续存在。测试只会清理自己启动的进程。
-
-## 发布 MSI
-
-```powershell
-npm ci
-./scripts/package-release.ps1
+```
+浏览器 ──HTTP──► Node 服务 (容器, 端口 1420)
+                    ├─ /            served from dist/
+                    ├─ /api/auth/*  自建账号：登录、改密、用户管理
+                    └─ /api/fs/*    直接读写挂载进来的 /mnt
 ```
 
-脚本会在需要时下载官方 LibVLC 并验证校验值，然后构建 MSI；输出为 `release/FileDesk-<版本>-windows-x64.msi` 和 `release/SHA256SUMS.txt`。本地需要使用 rsproxy 时可传 `-UseRegistryMirror`。
+- 卷挂载：宿主机 `/vol4`、`/vol5` → 容器 `/mnt/vol4`、`/mnt/vol5`
+- 目录：根目录就是挂载根 `/mnt`，左侧树直接展示每个卷及其真实子目录
+- 路径：`/vol5/1002/Sorted12` 这类可读路径，内部映射到真实绝对路径，并做越界校验
+- 上传 / 下载 / ZIP / Range 全部由 Node 直接处理，没有第三方依赖
 
-版本号需同步修改 `package.json`、`package-lock.json` 根包、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json`，并让 Cargo 更新锁文件中的 FileDesk 版本。更新 `.github/release-notes.md`，提交后推送 `v<版本>` 标签，会触发 `.github/workflows/release.yml`：Windows 构建、前后端测试、上传 Actions 构件，最后创建 GitHub Release 并上传 MSI 与 SHA-256 清单。手动触发 workflow 只生成 Actions 构件，标签触发才公开发布 Release。
+## 部署（fnOS Docker）
 
-### v0.4.1 变更
+已部署目录 `/vol4/1000/docker/fnfiledesk`，容器 `fnfiledesk-web`，端口 `8092 → 1420`。
 
-- 防止重复启动多个进程和窗口，再次启动时恢复已有窗口。
-- 关闭窗口后常驻系统托盘，托盘菜单提供打开和退出操作。
+浏览器访问：
 
-### v0.4.0 变更
-
-- 增加 MSI 安装、GitHub Releases 检查更新、下载与校验、启动安装。
-- 修正上传鉴权参数，避免 multipart 拖拽上传误报 DSM 119。
-- 已完成的下载任务提供“打开文件位置”。
-- 保留多账号、自动登录、图片与视频缩略图、图片预览、视频播放、亮暗主题及目录导航功能。
-
-## 启动
-
-安装 Node.js 20.19+、Rust 1.90、Visual Studio C++ Build Tools 与 Windows WebView2 Runtime 后：
-
-```powershell
-npm ci
-powershell -ExecutionPolicy Bypass -File scripts/fetch-decoder.ps1
-npm run tauri dev
+```text
+http://192.168.3.3:8092/
 ```
 
-`npm run dev` 只打开浏览器预览；真实 NAS 连接、凭据保存、本地文件传输和原生拖拽必须在桌面版运行。
+首次打开会要求创建管理员账号（用户名 + 密码），之后用该账号登录。
 
-```powershell
+重建容器（新增卷时也要重建）：
+
+```bash
+fnos-cli --profile home --host 192.168.3.3 --port 5667 --tls-insecure \
+  docker container create \
+  --image node:20-alpine \
+  --name fnfiledesk-web \
+  --start --restart \
+  --port 8092:1420 \
+  --mount /vol4/1000/docker/fnfiledesk:/app \
+  --mount /vol1:/mnt/vol1 \
+  --mount /vol4:/mnt/vol4 \
+  --env FN_MOUNT=/mnt \
+  --env FN_UIDS=1000 \
+  --env FN_DATA=/app/data \
+  --env PORT=1420 \
+  --cmd node --cmd /app/server/standalone.mjs \
+  --yes
+```
+
+更新代码：
+
+```bash
 npm run build
-npm test
-cargo test --manifest-path src-tauri/Cargo.toml
-npm run tauri build
+# 上传 dist/index.html、dist/assets/*、dist/preview.{html,js,css}、server/api.mjs、server/thumbs.mjs、server/standalone.mjs 到部署目录
+fnos-cli --profile home --host 192.168.3.3 --port 5667 --tls-insecure \
+  docker container restart fnfiledesk-web --yes
 ```
 
-Windows MSI 安装包位于 `src-tauri/target/release/bundle/msi/`，独立程序位于 `src-tauri/target/release/filedesk.exe`。首次构建需要联网下载依赖。
+上传覆盖必须用 `--overwrite replace`，`rename` 只会生成 `xxx_1` 副本。
 
-## v0.3.7 启动与登录
+### 环境变量
 
-移除演示账号、示例文件、示例图片和模拟文件操作。启动后读取本地账号：无账号直接打开新账号登录表单；有账号预选上次使用账号（失效时选择第一个），登录前不发起目录请求。关闭登录后显示未连接空白状态，仍可通过大账号卡片重新登录。断开连接与删除最后账号不会回到演示数据。
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `FN_MOUNT` | `/mnt` | 卷挂载根目录，容器内即 `/mnt/vol4`、`/mnt/vol5` |
+| `FN_UIDS` | 自动 | 额外纳入的 uid 目录，逗号分隔；默认自动发现卷下所有数字目录 |
+| `FN_DATA` | `<cwd>/data` | 账号、密钥、缩略图缓存目录，容器里必须指到挂载卷上 |
+| `FN_THUMBS` | `<FN_DATA>/thumbs` | 缩略图缓存目录，上限 512MB，超出后按最久未访问清理 |
+| `PORT` | `1420` | 监听端口 |
+| `FN_DIST` | `<repo>/dist` | 静态文件目录 |
+| `FN_TRASH_DAYS` | `30` | 回收站保留天数，0 表示不自动清理 |
+| `FN_RUN_UID` | `1000` | 进程启动后降权到的 uid（容器以 root 启动时生效） |
+| `FN_RUN_GID` | 同 `FN_RUN_UID` | 降权到的 gid |
+| `FN_DROP_PRIVILEGES` | `1` | 设为 `0` 关闭降权（卷文件属主不允许时用） |
+| `FN_TRUST_PROXY` | `0` | 置 1 时信任 `X-Forwarded-For` / `X-Forwarded-Proto`（放在反代后面才开） |
+| `FN_SECURE_COOKIE` | `0` | 置 1 时给会话 Cookie 加 `Secure`（必须已有 HTTPS） |
 
-## v0.3.3 主题与入口优化
+`data/` 里是 `users.json`（scrypt 哈希 + 会话版本号）、`secret`（Cookie 签名密钥）、`trash.json`（回收站索引）、`audit.log`（审计日志）和 `thumbs/`（缩略图缓存）。
 
-主题选择与缩略图菜单共用圆角毛玻璃浮层组件，保留浅色、深色、跟随系统、键盘选择及外部关闭。移除左侧设置图标、右上角头像和底部账号管理三个重复入口，保留左上角大账号卡片；账号切换和新增账号按钮仍用于各自操作。浏览器已验证亮暗切换与账号卡片打开管理。
+### 回收站
 
-## v0.3.2 外观优化
+删除默认移入回收站：文件被**改名移动**到所在卷根目录下的 `.filedesk-trash/<id>`（与源文件同盘，移动是瞬时的，不会复制大文件），原路径、删除人、删除时间记在 `data/trash.json`。左侧「回收站」里可以还原（放回原位置）或彻底删除，管理员可以清空；超过 `FN_TRASH_DAYS` 天的条目自动清理。删除对话框里的「彻底删除」会绕过回收站直接删盘。挂载根目录和整个卷不允许删除。
 
-缩略图尺寸选择改为圆角毛玻璃浮层菜单，采用主题配色、柔和投影、尺寸图标与选中标记；支持外部点击关闭、Esc、方向键、Home/End 和 Enter 选择。已验证亮暗主题和实际选择行为。
+### 审计日志
 
-## v0.3.1 修复
+登录、改密、用户增删、文件写操作、回收站还原/清理、越界与失败请求都会写进 `data/audit.log`（JSON Lines，5MB 轮转保留 3 份）。管理员在左侧「审计日志」里看最近 200 条。
 
-左侧改为独立的递归目录树，按每层真实父路径加载，不再把当前目录内容挂到共享根目录。取消 6 项截断；箭头展开/收起与目录跳转分离；导航自动展开祖先，只高亮当前目录；账号切换隔离缓存，目录操作/F5 后重新加载，失败节点可点击重试。已在浏览器验证三级路径、9 个子目录完整显示、展开不导航及折叠操作，并增加路径层级回归测试。
+### 权限
 
-## 当前功能
+容器仍以 root 启动（fnOS 的容器创建界面没有 `user` 选项），但 `standalone.mjs` 在监听端口之前会 `setuid` 到 `FN_RUN_UID`（默认 1000），之后所有读写都以普通用户身份进行。**降权前请确认数据目录和卷文件对 uid 1000 可读写**：
 
-- 多 NAS / 多账号管理，独立登录会话，账号切换、移除与断开连接。
-- IP / 域名直连（填写完整协议和端口，例如 `https://192.168.1.10:5001`）。
-- 实验性 QuickConnect：HTTPS 发现、设备 ID 校验、直连候选及中继候选探测，可设置备用直连地址。没有可验证的连接就报错，不默默切换到 HTTP。尚未在真实 NAS/各区域中继验证。
-- DSM 动态验证码登录；密码保存到 Windows 凭据管理器 / macOS Keychain，账号 JSON 不含密码，SID 仅保留在 Rust 进程内。
-- 共享文件夹浏览、分页拉取、网格 / 列表视图、名称/大小/时间排序、当前目录名称过滤、路径输入、前后导航、收藏夹。
-- Ctrl/Shift 多选、Ctrl+A/C/X/V、F2、Delete、F5、Alt+↑、Ctrl+L、右键菜单。
-- Backspace 返回上级（编辑文字时不触发）；右键菜单点击外部关闭。
-- 小、中、大、超大四档缩略图布局，记住尺寸；文件区空白处拖框多选，Ctrl/Shift 追加选择，拖到边缘自动滚动。
-- 双击视频打开内嵌 LibVLC 播放器，播放/暂停、进度、音量、全屏；空格暂停、左右键快退/进 10 秒、Esc 关闭。
-- 新建文件夹、重命名、删除、同账号内复制/移动、创建分享链接、基本属性。
-- 文件和文件夹拖入上传，递归上传文件夹；文件下载，多选/文件夹 ZIP 下载；流式传输、进度与取消。
-- 原生拖出：选中一个文件 → 右键“准备拖出到桌面” → 等待下载 → 按住文件上的拖拽按钮拖向资源管理器。当前为单文件预缓存方案，非延迟下载的虚拟文件拖放。
-- 无账号启动直接打开登录窗口；已有账号预选上次使用账号。仅显示已连接 NAS 的真实文件。
-- Windows 11 风格亮色 / 暗色 / 跟随系统，记住外观选择。Windows 原生 Acrylic 毛玻璃窗口，侧栏、菜单、弹窗及预览层使用半透明模糊背景；不支持原生效果时使用 CSS 背景回退。
-- 图片、视频缩略图：网格及列表均支持，可见区域按需加载，最多 4 个并发请求，最多 80 项 / 20 MB 会话内缩略图缓存，账号隔离，F5 刷新重试。
-- 双击图片或选中后 Enter 打开简易图片浏览器：上一张/下一张、方向键切换、25%–500% 相对适应窗口缩放、滚轮缩放、拖动平移、旋转、重置及 Esc 关闭。预览不会更改源文件。
+```bash
+# 数据目录属主（一次性）
+fnos-cli ... file chown --uid 1000 --sub /vol4/1000/docker/fnfiledesk/data --yes
+# 探测某个 uid 能否读写各卷与数据目录
+docker run --rm -v /vol4/1000/docker/fnfiledesk:/app -v /vol4:/mnt/vol4 -v /vol5:/mnt/vol5 \
+  node:20-alpine node /app/scripts/probe-nonroot.mjs
+```
 
-## 缩略图和图片预览
+若某个卷的属主不是 1000，用 `FN_RUN_UID` 指定对应 uid，或临时 `FN_DROP_PRIVILEGES=0`。
 
-通过 `SYNO.FileStation.Thumb` 获取 NAS 生成的缩略图，图片数据由 Rust 后端转交，浏览器图片 URL 不包含 NAS 地址或会话 SID。客户端不持久化媒体缓存到磁盘。
+### 缩略图
 
-视频封面取决于 NAS 的索引、格式支持及封面是否已经生成。Synology 官方 API 文档限制视频缩略图在已索引的 photo / 用户 home 等支持位置；不能保证所有共享目录中的任意视频都有封面。当前未集成本地抽帧，缺失时显示占位，提示检查媒体索引，可按 F5 重试。即使没有封面也可双击播放。
+网格视图不再把原图当缩略图，改由服务端生成：图片用 `sharp` 缩放到 360/420/560 像素的 WebP，视频用 `ffmpeg` 抓第 3 秒的一帧存成 JPEG，结果按「路径 + 修改时间 + 大小 + 宽度」缓存到 `data/thumbs`。一张 14MB 的照片会变成约 12KB。
 
-播放器采用 LibVLC 3.0.23（含 FFmpeg 解码插件），支持 MKV、MP4、AVI 等常见容器；具体编码和硬件加速取决于内核与显卡能力。使用原生 Windows 子窗口嵌入画面，WebView 不承担解码。Rust 仅在 127.0.0.1 临时端口转发当前视频，随机令牌路径，支持 HTTP Range，沿用该账号的 HTTPS 校验策略，不把 NAS SID 传给页面或播放器。关闭播放撤销转发，无全文件预下载。尚无字幕/音轨手动选择、倍速和播放列表。
+这两个依赖是可选的，缺失时接口返回 501，前端自动退回「原图 / 浏览器端抓帧」。安装方式（在 NAS 上执行一次即可，装进挂载目录所以重建容器不会丢）：
 
-JPG、PNG、GIF、WebP、BMP、AVIF 优先读取原图（最大 32 MB）；失败时尝试 NAS 大尺寸缩略图。HEIC、RAW、TIFF、SVG 等采用 NAS 兼容缩略图预览，成功与否取决于 DSM 转换支持。兼容预览会明确标注。后端校验图片文件签名，不直接渲染 NAS 返回的 HTML / SVG 或错误页。
+```bash
+docker run --rm -v /vol4/1000/docker/fnfiledesk:/app -w /app \
+  --registry https://registry.npmmirror.com \
+  node:20-alpine sh -c "npm install --prefix /app --registry=https://registry.npmmirror.com sharp @ffmpeg-installer/ffmpeg"
+```
 
-毛玻璃强度和是否可见受 Windows 版本、系统透明效果、显卡及远程桌面设置影响；本次未进行原生 Acrylic 的屏幕视觉验收。浏览器预览只能展示 CSS 模糊，不能展示桌面窗口后方的内容。
+## 本地开发
 
-## 使用边界
+只需要 Node.js 20+：
 
-这是可扩展的早期版本，并非 File Station 全功能对等版本。真实 DSM 7.2、2FA、QuickConnect、媒体缩略图和 Windows 原生拖拽仍需实机验收。当前没有全文/递归搜索、压缩解压、ACL 编辑、远程挂载、断点续传、跨账号复制、拖出文件夹、后台传输恢复及官方 Secure SignIn 推送认证。macOS 尚未打包验证，播放器原生窗口层也尚未适配 macOS。
+```bash
+npm ci
+npm run dev          # Vite + 内置 /api，指向默认 /mnt
+```
 
-同名上传不覆盖；下载通过独占创建目标文件，已存在时失败，即使系统另存为弹窗确认覆盖也不会覆盖。删除前有确认，回收站行为由 NAS 的共享文件夹设置决定。复制移动等长操作会轮询 NAS 后台任务；超过十分钟提示去 File Station 检查，不自动重试。关闭应用将终止本地传输，NAS 上已经启动的后台任务可能继续执行。
+本地没有 `/mnt` 时可以指向测试目录：
 
-HTTP 只用于用户显式填写的地址。默认校验 HTTPS 证书，单账号可显式选择信任自签名/无效证书；这会跳过该账号连接的证书验证。生产环境建议给 NAS 配置可信证书。
+```bash
+FN_MOUNT=.dev-mnt FN_DATA=.dev-data npm run dev
+```
 
-拖出缓存保存在应用缓存目录的 `drag/`，可能包含敏感文件，当前需用户自行清理。上传取消时服务器可能保留部分文件，需要刷新确认。上传进度表示已发送给网络栈的字节数，NAS 成功响应前不会显示完成。
+想在本地也看到真实缩略图，需要临时装两个可选依赖（不进 package.json）：
+
+```bash
+npm install --no-save sharp @ffmpeg-installer/ffmpeg
+```
+
+生产模式（单进程，等同容器内运行）：
+
+```bash
+npm run build
+FN_MOUNT=.dev-mnt FN_DATA=.dev-data PORT=4399 npm start
+```
+
+## 功能
+
+- 自建账号：首次初始化管理员、登录、修改密码、退出全部设备、管理员增删用户
+- 回收站与审计日志（管理员）
+- 目录浏览：网格 / 列表、排序、过滤、路径输入、前进后退、收藏夹、目录树
+- 操作：新建文件夹、重命名、复制、移动、删除（先进回收站，可还原 / 彻底删除）
+- 上传：文件选择、文件夹递归上传、拖拽上传；同名覆盖
+- 下载：单文件流式下载，多选或文件夹自动打包 ZIP（UTF-8 文件名）
+- 预览：图片直出原图，视频走 Range 支持拖动进度
+- 快捷键：Ctrl+A/C/X/V、F2、Delete、F5、Alt+↑、Ctrl+L、右键菜单、拖框多选
+
+## 安全
+
+已做的加固：
+
+- 路径沙箱：所有路径经 `resolvePath` + `realpathSync` 校验；新建 / 重命名 / 上传的文件名禁止分隔符、控制字符与 `..`，拼接后再做一次越界校验
+- 会话：HMAC 签名 Cookie（`HttpOnly; SameSite=Lax`，HTTPS 下加 `Secure`），令牌带会话版本号，改密 / 删除用户 / 「退出全部设备」会让旧令牌立即失效；管理员可轮换签名密钥
+- 登录限速：同一账号 10 分钟内最多失败 5 次、同一 IP 20 次，超限返回 429 与 `Retry-After`；未知用户名也会跑一遍 scrypt，避免用响应时间枚举账号；密码最少 8 位
+- 响应头：`nosniff`、`X-Frame-Options: DENY`、`Referrer-Policy: no-referrer`、COOP/CORP、页面 CSP；卷内文件响应一律带 `Content-Security-Policy: sandbox`，HTML/JS/XML 等类型强制下载（防存储型 XSS）
+- 写接口校验 `Origin`，挡住同 IP 其他端口应用发起的跨站请求
+- 进程级兜底：畸形 URL、畸形 Cookie、任何未捕获异常都只记日志，不会让服务退出
+- 降权运行（见上文「权限」）、删除进回收站、全量写操作审计
+
+仍然需要注意：
+
+- **HTTP 是明文的**。局域网内任何设备都能嗅探会话 Cookie，务必只在内网暴露，或在前面放 Caddy / Nginx 上 TLS（届时设 `FN_TRUST_PROXY=1`，Cookie 会自动带 `Secure`）。
+- 所有账号对所有挂载卷都是可读可写可删，没有只读角色和路径 ACL。
+- 卷里的文件本身不受保护：能往卷里放文件的人，等于能影响所有登录用户看到的目录树。
+- 挂载什么就能看到什么：根目录等于 `/mnt`，卷内的用户目录（`1000`、`1002` 等）也会显示；`@*`、`thumb`、`lost+found` 等系统目录会被过滤。
+- 新增存储卷需要重建容器补 `--mount`，目录内容无需配置，刷新即可看到。
+- 删除默认进回收站（`<卷>/.filedesk-trash`），「彻底删除」是物理删除。
+- ZIP 采用存储方式（不压缩），打包大目录时速度取决于磁盘。
+- HEIC、RAW 等在浏览器中无法直接解码的格式会无法预览。
 
 ## 代码结构
 
-- `src/App.tsx`：桌面布局、交互和调用层。
-- `src/model.ts`：文件类型、排序、格式化。
-- `src/media.ts` / `src/MediaThumbnail.tsx`：媒体分类、懒加载和缓存。
-- `src/ImageViewer.tsx`：图片浏览器。
-- `src/ThemeControl.tsx` / `src/theme.css`：主题切换和 Fluent 配色。
-- `src-tauri/src/main.rs`：账号、凭据管理、Tauri 命令。
-- `src-tauri/src/synology.rs`：API 发现、认证、目录/操作和 QuickConnect 解析。
-- `src-tauri/src/transfer.rs`：流式传输、取消、预缓存及系统拖放。
-- `src-tauri/src/media.rs`：媒体读取、大小限制、类型校验和原生窗口效果。
-
-## API 参考
-
-- [Synology File Station 官方 API](https://global.download.synology.com/download/Document/Software/DeveloperGuide/Package/FileStation/All/enu/Synology_File_Station_API_Guide.pdf)
-- [DSM 登录 API](https://kb.synology.com/en-global/DG/DSM_Login_Web_API_Guide/2)
-- [QuickConnect 官方支持范围](https://kb.synology.com/en-global/DSM/tutorial/Which_services_support_QuickConnect)：第三方客户端不在官方支持范围。
-- [QuickConnect 协议观察记录](https://github.com/nullvoidptr/qcon/blob/master/protocol.md)：仅用于实验性适配。
-
-独立第三方客户端，与 Synology 无隶属关系。
+- `server/api.mjs`：账号体系（scrypt + HMAC Cookie）、路径解析、目录读写、回收站、上传下载、流式 ZIP、Range。
+- `server/security.mjs`：安全响应头、审计日志、登录限速、客户端识别、启动降权。
+- `server/standalone.mjs`：静态文件 + `/api` 的独立 HTTP 服务，容器入口。
+- `server/vite-plugin.mjs`：开发模式下把 `/api` 挂进 Vite 中间件。
+- `src/App.tsx`：主界面与交互。
+- `src/AccountPanel.tsx`：登录、创建管理员、改密、用户管理。
+- `src/webApi.ts`：前端调用层，封装 `/api` 请求与浏览器上传下载。
+- `src-tauri/`：早期桌面版遗留代码，Web 版不需要。

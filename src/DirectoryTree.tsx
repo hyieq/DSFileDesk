@@ -74,6 +74,16 @@ export default function DirectoryTree({
     setExpanded((previous) => new Set([...previous, ...chain]));
     chain.forEach((p) => void load(p));
   }, [path, load]);
+  const rootKey = roots.map((item) => item.path).join("|");
+  useEffect(() => {
+    if (!roots.length) return;
+    setExpanded((previous) => {
+      const next = new Set(previous);
+      roots.forEach((item) => next.add(item.path));
+      return next;
+    });
+    roots.forEach((item) => void load(item.path));
+  }, [rootKey, load]);
   useEffect(() => {
     if (!listing) return;
     versions.current[listing.path] = (versions.current[listing.path] || 0) + 1;
@@ -175,7 +185,7 @@ export default function DirectoryTree({
     <div
       ref={tree}
       role="tree"
-      aria-label="共享文件夹目录树"
+      aria-label="目录树"
       className="directory-tree"
     >
       {childDirectories("/", roots).map((e) => branch(e, 0))}

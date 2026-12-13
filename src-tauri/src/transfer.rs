@@ -1,10 +1,10 @@
 use crate::{
-    session,
-    synology::{decode, network, validate_name, Session},
-    AppState, Result,
+    fnos::{decode, network, validate_name, validate_path, with_access_code, Session},
+    session, AppState, Result,
 };
 use futures_util::StreamExt;
 use serde::Serialize;
+use serde_json::{json, Value};
 use std::{
     path::{Path, PathBuf},
     sync::{
@@ -51,6 +51,47 @@ pub fn cancel_transfer(state: State<AppState>, task_id: String) {
         token.cancel();
     }
 }
+
+/// Request a temporary download token for one or more fnOS paths.
+async fn download_token(s: &Session, paths: &[String]) -> Result<String> {
+    let mut checked = Vec::new();
+    for p in paths {
+        checked.push(fnos_path(p)?);
+    }
+    let body = json!({
+        "accessToken": s.access_token,
+        "paths": checked,
+        "noZipWhenSingleFile": true,
+        "zipFileName": Path::new(&paths[0])
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "download".into()),
+    });
+    let response = with_access_code(
+        s.client
+            .post(format!("{}/ogh/ac/h/multiple-download", s.base))
+            .bearer_auth(&s.access_token),
+        s,
+    )
+    .json(&body)
+    .timeout(std::time::Duration::from_secs(60))
+    .send()
+        .await
+        .map_err(network)?
+        .error_for_status()
+        .map_err(network)?;
+    let value: Value = response.json().await.map_err(network)?;
+    value
+        .get("token")
+        .and_then(Value::as_str)
+        .map(|t| t.to_string())
+        .ok_or_else(|| format!("fnOS 未返回下载令牌：{value}"))
+}
+
+fn fnos_path(path: &str) -> Result<String> {
+    validate_path(path)
+}
+
 async fn save_download(
     s: &Session,
     paths: &[String],
@@ -59,7 +100,7 @@ async fn save_download(
     task: &str,
     cancel: &CancellationToken,
 ) -> Result<()> {
-    let (url, ver) = s.endpoint("SYNO.FileStation.Download")?;
+    let token = download_token(s, paths).await?;
     let name = dest
         .file_name()
         .unwrap_or_default()
@@ -67,18 +108,20 @@ async fn save_download(
         .to_string();
     let response = tokio::select! {
         _=cancel.cancelled()=>return Err("已取消".into()),
-        r=s.client.get(url).query(&[("api","SYNO.FileStation.Download".into()),("version",ver.to_string()),("method","download".into()),("path",serde_json::json!(paths).to_string()),("mode","download".into()),("_sid",s.sid.clone())]).send()=>r.map_err(network)?.error_for_status().map_err(network)?
+        r=with_access_code(
+            s.client.get(format!("{}/ogh/ac/h/multiple-download",s.base))
+                .query(&[("token",token)])
+                .bearer_auth(&s.access_token), s).send()=>r.map_err(network)?.error_for_status().map_err(network)?
     };
     let content_type = response
         .headers()
         .get("content-type")
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
-    // DSM errors arrive as JSON without a download disposition; real .json files remain valid downloads.
     if content_type.contains("application/json")
         && response.headers().get("content-disposition").is_none()
     {
-        let v = response.json().await.map_err(network)?;
+        let v: Value = response.json().await.map_err(network)?;
         decode(v)?;
         return Err("NAS 未返回下载内容".into());
     }
@@ -89,18 +132,22 @@ async fn save_download(
         .open(dest)
         .await
         .map_err(|e| format!("无法创建目标文件（不覆盖已有文件）：{e}"))?;
-    let result=async {
-        let mut stream=response.bytes_stream(); let mut done=0;
-        loop { tokio::select! {
-            _=cancel.cancelled()=>return Err("已取消".into()),
-            chunk=stream.next()=>match chunk {
-                None=>break,
-                Some(chunk)=>{ let bytes=chunk.map_err(network)?; file.write_all(&bytes).await.map_err(|e|e.to_string())?; let previous=done; done+=bytes.len() as u64; if done/524288 != previous/524288 || done==total { progress(app,task,&name,done,total,"running"); } }
+    let result = async {
+        let mut stream = response.bytes_stream();
+        let mut done = 0u64;
+        loop {
+            tokio::select! {
+                _=cancel.cancelled()=>return Err("已取消".into()),
+                chunk=stream.next()=>match chunk {
+                    None=>break,
+                    Some(chunk)=>{ let bytes=chunk.map_err(network)?; file.write_all(&bytes).await.map_err(|e|e.to_string())?; let previous=done; done+=bytes.len() as u64; if done/524288 != previous/524288 || done==total { progress(app,task,&name,done,total,"running"); } }
+                }
             }
-        }}
-        file.flush().await.map_err(|e|e.to_string())?;
+        }
+        file.flush().await.map_err(|e| e.to_string())?;
         Ok(())
-    }.await;
+    }
+    .await;
     drop(file);
     if result.is_err() {
         let _ = tokio::fs::remove_file(dest).await;
@@ -122,34 +169,89 @@ pub async fn download(
     let s = session(&state, &id)?;
     let token = begin(&state, &task_id)?;
     let result = save_download(&s, &paths, Path::new(&destination), &app, &task_id, &token).await;
-    // save_download handles cancellation during streaming and removes its own partial file.
     state.cancellations.lock().unwrap().remove(&task_id);
     result
 }
-// DSM authenticates multipart uploads before parsing the file body. Keep the
-// routing and session parameters in the query, and the file as the last part.
-fn upload_request(
+
+/// Preflight an upload; returns the effective upload name and resume offset.
+async fn check_upload(
     s: &Session,
-    folder: &str,
-    part: reqwest::multipart::Part,
-) -> Result<reqwest::RequestBuilder> {
-    let (url, version) = s.endpoint("SYNO.FileStation.Upload")?;
-    let form = reqwest::multipart::Form::new()
-        .text("path", folder.to_string())
-        .text("create_parents", "true")
-        .text("overwrite", "false")
-        .part("file", part);
-    Ok(s.client
-        .post(url)
-        .query(&[
-            ("api", "SYNO.FileStation.Upload".to_string()),
-            ("version", version.to_string()),
-            ("method", "upload".to_string()),
-            ("_sid", s.sid.clone()),
-        ])
-        .multipart(form))
+    target: &str,
+    size: u64,
+    overwrite: u8,
+) -> Result<(String, u64)> {
+    let value = s
+        .call(
+            "file.checkUpload",
+            json!({ "path": validate_path(target)?, "size": size, "overwrite": overwrite }),
+        )
+        .await?;
+    let upload_name = value
+        .get("uploadName")
+        .and_then(Value::as_str)
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| {
+            Path::new(target)
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default()
+        });
+    let from = value
+        .get("from")
+        .and_then(Value::as_u64)
+        .or_else(|| value.get("completed").and_then(Value::as_u64))
+        .unwrap_or(0);
+    Ok((upload_name, from))
 }
 
+/// RFC 3986 percent-encoding for a single URI path segment (space becomes %20,
+/// unlike form encoding where it becomes `+`).
+fn encode_segment(seg: &str) -> String {
+    let mut out = String::with_capacity(seg.len());
+    for &b in seg.as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+fn upload_request(
+    s: &Session,
+    remote_dir: &str,
+    upload_name: &str,
+    from: u64,
+    mtime: u64,
+    part: reqwest::multipart::Part,
+) -> Result<reqwest::RequestBuilder> {
+    // URI-encode each path segment while preserving the leading slash.
+    let trimmed = remote_dir.trim_end_matches('/');
+    let encoded = trimmed
+        .split('/')
+        .map(|seg| {
+            if seg.is_empty() {
+                String::new()
+            } else {
+                encode_segment(seg)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("/");
+    let name_encoded = encode_segment(upload_name);
+    let trim_path = format!("{encoded}/{name_encoded}");
+    let form = reqwest::multipart::Form::new().part("trim-upload-file", part);
+    Ok(with_access_code(
+        s.client
+            .post(format!("{}/ogh/ac/h/upload", s.base))
+            .bearer_auth(&s.access_token), s)
+        .header("Trim-Path", trim_path)
+        .header("Trim-From", from.to_string())
+        .header("Trim-Overwrite", "2")
+        .header("Trim-Mtim", mtime.to_string())
+        .multipart(form))
+}
 #[tauri::command]
 pub async fn reveal_download(path: String) -> Result<()> {
     let path = PathBuf::from(path);
@@ -191,37 +293,84 @@ pub async fn upload(
 ) -> Result<()> {
     let s = session(&state, &id)?;
     let token = begin(&state, &task_id)?;
-    let result=async {
+    let result = async {
         for source in paths {
-            let source=PathBuf::from(source);
-            let parent=source.parent().ok_or("无效的上传路径")?;
+            let source = PathBuf::from(source);
+            let parent = source.parent().ok_or("无效的上传路径")?;
             for entry in walkdir::WalkDir::new(&source).follow_links(false) {
-                if token.is_cancelled() { return Err("已取消".into()); }
-                let entry=entry.map_err(|e|e.to_string())?;
-                if entry.file_type().is_symlink() { return Err("上传不支持符号链接，请选择实际文件".into()); }
-                let relative=entry.path().strip_prefix(parent).map_err(|e|e.to_string())?.to_string_lossy().replace('\\',"/");
-                let remote=format!("{}/{}",destination.trim_end_matches('/'),relative);
+                if token.is_cancelled() {
+                    return Err("已取消".into());
+                }
+                let entry = entry.map_err(|e| e.to_string())?;
+                if entry.file_type().is_symlink() {
+                    return Err("上传不支持符号链接，请选择实际文件".into());
+                }
+                let relative = entry
+                    .path()
+                    .strip_prefix(parent)
+                    .map_err(|e| e.to_string())?
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                let remote = format!("{}/{}", destination.trim_end_matches('/'), relative);
                 if entry.file_type().is_dir() {
-                    let (dir,name)=remote.rsplit_once('/').ok_or("无效路径")?;
-                    s.call("SYNO.FileStation.CreateFolder","create",vec![("folder_path",serde_json::json!([dir]).to_string()),("name",serde_json::json!([name]).to_string()),("force_parent","true".into())]).await?;
+                    let target = fnos_path(&remote)?;
+                    s.call("file.mkdir", json!({ "path": target })).await?;
                     continue;
                 }
-                let file=tokio::fs::File::open(entry.path()).await.map_err(|e|e.to_string())?;
-                let total=file.metadata().await.map_err(|e|e.to_string())?.len();
-                let name=entry.file_name().to_string_lossy().to_string();
-                let done=Arc::new(AtomicU64::new(0)); let counter=done.clone();
-                let app2=app.clone(); let task2=task_id.clone(); let name2=name.clone();
-                let stream=tokio_util::io::ReaderStream::new(file).map(move |chunk| { if let Ok(bytes)=&chunk { let previous=counter.fetch_add(bytes.len() as u64,Ordering::Relaxed); let n=previous+bytes.len() as u64; if n/524288 != previous/524288 || n==total { progress(&app2,&task2,&name2,n,total,"running"); } } chunk });
-                let part=reqwest::multipart::Part::stream_with_length(reqwest::Body::wrap_stream(stream),total).file_name(name);
-                let folder=remote.rsplit_once('/').ok_or("无效路径")?.0;
-                let request=upload_request(&s,folder,part)?;
+                let file = tokio::fs::File::open(entry.path())
+                    .await
+                    .map_err(|e| e.to_string())?;
+                let metadata = file.metadata().await.map_err(|e| e.to_string())?;
+                let total = metadata.len();
+                let mtime = metadata
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                let name = entry.file_name().to_string_lossy().to_string();
+                let (upload_name, from) = check_upload(&s, &remote, total, 2).await?;
+                if from >= total && total > 0 {
+                    progress(&app, &task_id, &name, total, total, "done");
+                    continue;
+                }
+                let mut reader = file;
+                if from > 0 {
+                    use tokio::io::AsyncSeekExt;
+                    reader.seek(std::io::SeekFrom::Start(from)).await.map_err(|e| e.to_string())?;
+                }
+                let remaining = total.saturating_sub(from);
+                let done = Arc::new(AtomicU64::new(from));
+                let counter = done.clone();
+                let app2 = app.clone();
+                let task2 = task_id.clone();
+                let name2 = name.clone();
+                let stream = tokio_util::io::ReaderStream::new(reader).map(move |chunk| {
+                    if let Ok(bytes) = &chunk {
+                        let previous = counter.fetch_add(bytes.len() as u64, Ordering::Relaxed);
+                        let n = previous + bytes.len() as u64;
+                        if n / 524288 != previous / 524288 || n >= total {
+                            progress(&app2, &task2, &name2, n, total, "running");
+                        }
+                    }
+                    chunk
+                });
+                let part = reqwest::multipart::Part::stream_with_length(
+                    reqwest::Body::wrap_stream(stream),
+                    remaining,
+                )
+                .file_name(name.clone());
+                let dir = remote.rsplit_once('/').ok_or("无效路径")?.0;
+                let request = upload_request(&s, dir, &upload_name, from, mtime, part)?;
                 tokio::select! {
                     _=token.cancelled()=>return Err("已取消；NAS 可能保留未完成上传，请刷新检查".into()),
-                    r=request.send()=>{ let r=r.map_err(network)?.error_for_status().map_err(network)?; decode(r.json().await.map_err(network)?)?; }
+                    r=request.send()=>{ let r=r.map_err(network)?.error_for_status().map_err(network)?; let v:Value=r.json().await.map_err(network)?; decode(v)?; }
                 }
             }
-        } Ok(())
-    }.await;
+        }
+        Ok(())
+    }
+    .await;
     state.cancellations.lock().unwrap().remove(&task_id);
     result
 }
@@ -235,7 +384,6 @@ pub async fn prepare_drag(
     task_id: String,
 ) -> Result<String> {
     validate_name(&name)?;
-    // Unique private cache directories avoid name collisions and never overwrite another file.
     let dir = app
         .path()
         .app_cache_dir()
@@ -304,138 +452,41 @@ pub async fn native_drag(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
-    use std::io::{Read, Write};
 
-    #[tokio::test]
-    async fn multipart_upload_authenticates_before_body_and_preserves_streamed_files() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
-        let worker = std::thread::spawn(move || {
-            let mut requests = Vec::new();
-            for _ in 0..4 {
-                let (mut socket, _) = listener.accept().unwrap();
-                socket
-                    .set_read_timeout(Some(std::time::Duration::from_secs(5)))
-                    .unwrap();
-                let mut bytes = Vec::new();
-                let mut chunk = [0; 8192];
-                let (end, length) = loop {
-                    let n = socket.read(&mut chunk).unwrap();
-                    assert!(n > 0);
-                    bytes.extend_from_slice(&chunk[..n]);
-                    if let Some(end) = bytes.windows(4).position(|v| v == b"\r\n\r\n") {
-                        let headers = String::from_utf8_lossy(&bytes[..end]);
-                        let length = headers
-                            .lines()
-                            .find_map(|line| {
-                                line.to_ascii_lowercase()
-                                    .strip_prefix("content-length:")
-                                    .and_then(|v| v.trim().parse::<usize>().ok())
-                            })
-                            .expect("DSM requires a known multipart Content-Length");
-                        if bytes.len() >= end + 4 + length {
-                            break (end, length);
-                        }
-                    }
-                };
-                let headers = String::from_utf8_lossy(&bytes[..end]);
-                let target = headers
-                    .lines()
-                    .next()
-                    .unwrap()
-                    .split_whitespace()
-                    .nth(1)
-                    .unwrap();
-                let url = reqwest::Url::parse(&format!("http://nas{target}")).unwrap();
-                let params: std::collections::HashMap<_, _> =
-                    url.query_pairs().into_owned().collect();
-                let valid = params.get("_sid").map(String::as_str) == Some("session+/=& value");
-                let response = if valid {
-                    r#"{"success":true}"#
-                } else {
-                    r#"{"success":false,"error":{"code":119}}"#
-                };
-                write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", response.len(), response).unwrap();
-                assert_eq!(bytes.len() - end - 4, length);
-                requests.push((params, bytes[end + 4..].to_vec(), headers.into_owned()));
-            }
-            requests
-        });
-        let mut session = Session {
+    #[test]
+    fn fnos_paths_are_validated() {
+        assert!(fnos_path("/vol1/1000/照片").is_ok());
+        assert!(fnos_path("/home/user").is_err());
+        assert!(fnos_path("/vol1/../vol2").is_err());
+    }
+
+    #[test]
+    fn upload_headers_encode_path_segments() {
+        let session = Session {
             client: reqwest::Client::new(),
-            base,
-            sid: "session+/=& value".into(),
-            apis: json!({"SYNO.FileStation.Upload":{"path":"entry.cgi","minVersion":2,"maxVersion":3}}),
+            base: "http://nas".into(),
+            access_token: "token".into(),
+            refresh_token: String::new(),
+            secret: None,
+            si: None,
+            back_id: None,
+            uid: None,
+            username: None,
         };
-        let payloads = [
-            b"archive-bytes\0\xff".to_vec(),
-            Vec::new(),
-            vec![42; 256 * 1024],
-        ];
-        for payload in &payloads {
-            let stream = futures_util::stream::iter(vec![Ok::<_, std::io::Error>(payload.clone())]);
-            let part = reqwest::multipart::Part::stream_with_length(
-                reqwest::Body::wrap_stream(stream),
-                payload.len() as u64,
-            )
-            .file_name("中文 archive.rar");
-            let response = upload_request(&session, "/home/子目录 & +", part)
-                .unwrap()
-                .send()
-                .await
-                .unwrap();
-            decode(response.json().await.unwrap()).unwrap();
-        }
-        session.sid = "expired".into();
-        let response = upload_request(
-            &session,
-            "/home",
-            reqwest::multipart::Part::bytes(vec![1]).file_name("a.txt"),
-        )
-        .unwrap()
-        .send()
-        .await
-        .unwrap();
-        assert!(decode(response.json().await.unwrap())
-            .unwrap_err()
-            .contains("119"));
-        let requests = worker.join().unwrap();
-        for (index, (params, body, headers)) in requests[..3].iter().enumerate() {
-            assert_eq!(params.get("api").unwrap(), "SYNO.FileStation.Upload");
-            assert_eq!(params.get("version").unwrap(), "2");
-            assert_eq!(params.get("method").unwrap(), "upload");
-            assert!(headers
-                .to_ascii_lowercase()
-                .contains("content-type: multipart/form-data; boundary="));
-            assert!(!headers
-                .to_ascii_lowercase()
-                .contains("transfer-encoding: chunked"));
-            let text = String::from_utf8_lossy(body);
-            assert!(text.contains("/home/子目录 & +"));
-            assert!(text.contains("name=\"create_parents\"\r\n\r\ntrue"));
-            assert!(text.contains("name=\"overwrite\"\r\n\r\nfalse"));
-            let file_start = text.find("name=\"file\"").unwrap();
-            assert!(file_start > text.find("name=\"overwrite\"").unwrap());
-            assert!(
-                !text[file_start + 1..].contains("content-disposition: form-data; name=\""),
-                "file must be the final part"
-            );
-            // The UTF-8 file name and binary payload survive the same streaming code used in production.
-            assert!(text.contains("filename=\"中文 archive.rar\""));
-            let header_end = body
-                .windows(4)
-                .enumerate()
-                .filter(|(i, _)| *i > file_start)
-                .find(|(_, v)| *v == b"\r\n\r\n")
-                .unwrap()
-                .0
-                + 4;
-            assert_eq!(
-                &body[header_end..header_end + payloads[index].len()],
-                &payloads[index]
-            );
-        }
+        let part = reqwest::multipart::Part::bytes(vec![1, 2]).file_name("a.txt");
+        let request = upload_request(&session, "/vol1/1000/中文 目录", "a.txt", 0, 123, part)
+            .unwrap()
+            .build()
+            .unwrap();
+        let headers = request.headers();
+        assert_eq!(headers["Trim-From"], "0");
+        assert_eq!(headers["Trim-Overwrite"], "2");
+        assert_eq!(headers["Trim-Mtim"], "123");
+        let path = headers["Trim-Path"].to_str().unwrap();
+        assert!(path.ends_with("/a.txt"));
+        assert!(path.contains("%E4%B8%AD%E6%96%87"));
+        assert!(path.contains("%20"));
+        assert_eq!(request.url().path(), "/ogh/ac/h/upload");
     }
 
     #[tokio::test]

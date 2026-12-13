@@ -1,6 +1,6 @@
 import { expect, test, vi } from "vitest";
-vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
-import { invoke } from "@tauri-apps/api/core";
+vi.mock("./webApi", () => ({ invoke: vi.fn() }));
+import { invoke } from "./webApi";
 import { clearMediaCache, getMedia, mediaKind } from "./media";
 const entry = {
   name: "照片.JPG",

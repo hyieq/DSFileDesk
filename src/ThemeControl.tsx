@@ -1,27 +1,11 @@
 import { useEffect, useState } from "react";
-import { invoke, isTauri } from "@tauri-apps/api/core";
 import { Sun, Moon, Monitor } from "lucide-react";
 import ChoiceMenu from "./ChoiceMenu";
 
 const options = [
-  {
-    value: "system",
-    label: "跟随系统",
-    hint: "随系统外观自动切换",
-    icon: <Monitor size={18} />,
-  },
-  {
-    value: "light",
-    label: "浅色",
-    hint: "明亮清爽的工作空间",
-    icon: <Sun size={18} />,
-  },
-  {
-    value: "dark",
-    label: "深色",
-    hint: "柔和沉静的深色外观",
-    icon: <Moon size={18} />,
-  },
+  { value: "system", label: "跟随系统", icon: <Monitor size={18} /> },
+  { value: "light", label: "浅色", icon: <Sun size={18} /> },
+  { value: "dark", label: "深色", icon: <Moon size={18} /> },
 ];
 type Theme = "light" | "dark" | "system";
 export default function ThemeControl() {
@@ -35,14 +19,7 @@ export default function ThemeControl() {
     function apply() {
       const dark = theme === "system" ? query.matches : theme === "dark";
       document.documentElement.dataset.theme = dark ? "dark" : "light";
-      if (isTauri())
-        invoke("set_appearance", { dark })
-          .then(() => {
-            if (alive) document.documentElement.dataset.nativeGlass = "true";
-          })
-          .catch(() => {
-            if (alive) delete document.documentElement.dataset.nativeGlass;
-          });
+      delete document.documentElement.dataset.nativeGlass;
     }
     apply();
     query.addEventListener("change", apply);

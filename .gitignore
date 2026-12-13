@@ -8,3 +8,7 @@ release/
 .cache/
 src-tauri/decoder/
 src-tauri/gen/schemas/
+
+.dev-mnt/
+.dev-data/
+.workbuddy/

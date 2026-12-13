@@ -1,23 +1,32 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { invoke, isTauri } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
-import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { open, save } from "@tauri-apps/plugin-dialog";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import {
+  invoke,
+  isTauri,
+  listen,
+  getCurrentWebview,
+  open,
+  uploadOne,
+  type WebUser,
+} from "./webApi";
+import AccountPanel from "./AccountPanel";
 import {
   ArrowDownToLine,
   ArrowUpFromLine,
   ArrowUp,
   ArrowLeft,
   ArrowRight,
-  Check,
   ChevronDown,
   ChevronRight,
   Copy,
   Download,
-  File,
-  FileImage,
   FileText,
-  Film,
   Folder,
   FolderPlus,
   FolderOpen,
@@ -26,14 +35,12 @@ import {
   List,
   LoaderCircle,
   MoreHorizontal,
-  Music,
   PanelRightClose,
   Plus,
   RefreshCw,
   Scissors,
   Search,
   Server,
-  ShieldCheck,
   Star,
   Trash2,
   Upload,
@@ -43,6 +50,7 @@ import {
   Grip,
   LogOut,
   CheckCircle2,
+  History,
 } from "lucide-react";
 import {
   Account,
@@ -54,39 +62,59 @@ import {
   sortedEntries,
 } from "./model";
 import { clearMediaCache, mediaKind } from "./media";
-import MediaThumbnail from "./MediaThumbnail";
 import ImageViewer from "./ImageViewer";
 import ThemeControl from "./ThemeControl";
-import UpdateControl, { useAppUpdate } from "./UpdateControl";
 import DirectoryTree from "./DirectoryTree";
 import ThumbnailMenu from "./ThumbnailMenu";
 import ChoiceMenu from "./ChoiceMenu";
 import useMarquee from "./useMarquee";
 import VideoViewer from "./VideoViewer";
+import FileIcon from "./FileIcon";
+import FileEntry from "./FileEntry";
+import TrashPanel from "./TrashPanel";
+import AuditPanel from "./AuditPanel";
 
 import { restoreSession } from "./session";
 
 const desktop = isTauri();
-function FileIcon({ entry, large = false }: { entry: Entry; large?: boolean }) {
-  if (entry.isdir)
-    return <span className={`folder-icon ${large ? "large" : ""}`} />;
-  const ext = entry.name.split(".").pop()?.toLowerCase();
-  const Icon = ["png", "jpg", "jpeg", "webp", "svg"].includes(ext || "")
-    ? FileImage
-    : ["mp4", "mkv", "mov"].includes(ext || "")
-      ? Film
-      : ["mp3", "flac", "wav"].includes(ext || "")
-        ? Music
-        : ["pdf", "md", "txt", "docx"].includes(ext || "")
-          ? FileText
-          : File;
-  return (
-    <span className={`file-icon ${ext} ${large ? "large" : ""}`}>
-      <Icon size={large ? 34 : 21} strokeWidth={1.5} />
-      {large && <small>{ext?.toUpperCase()}</small>}
-    </span>
-  );
+
+/* 双击这些扩展名时打开独立预览页 /preview.html，其余类型仍然弹"属性"面板 */
+const PREVIEW_EXTENSIONS = new Set([
+  "pdf",
+  "xlsx",
+  "xlsm",
+  "csv",
+  "docx",
+  "txt",
+  "md",
+  "json",
+  "log",
+  "xml",
+  "yml",
+  "yaml",
+  "js",
+  "mjs",
+  "css",
+  "html",
+  "py",
+  "sh",
+  "conf",
+  "ini",
+]);
+
+function previewable(name: string) {
+  const ext = (String(name || "").split(".").pop() || "").toLowerCase();
+  return PREVIEW_EXTENSIONS.has(ext);
 }
+
+/* crypto.randomUUID 只在安全上下文（HTTPS / localhost）可用，
+   局域网 http://IP:端口 访问时是 undefined，调用会抛 TypeError。 */
+function newTaskId() {
+  return crypto.randomUUID
+    ? crypto.randomUUID()
+    : Date.now().toString(36) + Math.random().toString(36).slice(2);
+}
+
 type Dialog = {
   type: "mkdir" | "rename" | "delete" | "properties" | "share";
   item?: Entry;
@@ -107,13 +135,12 @@ export default function App() {
   } | null>(null);
   const [mediaRevision, setMediaRevision] = useState(0);
   const [starting, setStarting] = useState(true);
-  const updates = useAppUpdate();
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [active, setActive] = useState("");
   const [connected, setConnected] = useState<string[]>([]);
   const [path, setPath] = useState("/");
   const [entries, setEntries] = useState<Entry[]>([]);
-  const [shares, setShares] = useState<Entry[]>([]);
+  const [roots, setRoots] = useState<Entry[]>([]);
   const [history, setHistory] = useState(["/"]);
   const [historyIndex, setHistoryIndex] = useState(0);
   const [selected, setSelected] = useState<string[]>([]);
@@ -129,13 +156,15 @@ export default function App() {
   const [toast, setToast] = useState("");
   const [accountOpen, setAccountOpen] = useState(false);
   const [editing, setEditing] = useState<Account>({ ...blankAccount });
-  const [password, setPassword] = useState("");
-  const [otp, setOtp] = useState("");
+  const [authUser, setAuthUser] = useState<WebUser | null>(null);
+  const [needsSetup, setNeedsSetup] = useState(false);
   const [connecting, setConnecting] = useState(false);
   const [accountError, setAccountError] = useState("");
   const [transfers, setTransfers] = useState<Transfer[]>([]);
   const [transferOpen, setTransferOpen] = useState(false);
   const [dialog, setDialog] = useState<Dialog | null>(null);
+  const [trashOpen, setTrashOpen] = useState(false);
+  const [auditOpen, setAuditOpen] = useState(false);
   const [context, setContext] = useState<{ x: number; y: number } | null>(null);
   const [clipboard, setClipboard] = useState<{
     id: string;
@@ -149,7 +178,9 @@ export default function App() {
   const [favorites, setFavorites] = useState<{ id: string; path: string }[]>(
     () => {
       try {
-        return JSON.parse(localStorage.getItem("filedesk-favorites") || "[]");
+        return JSON.parse(
+          localStorage.getItem("filedesk-favorites-v2") || "[]",
+        );
       } catch {
         return [];
       }
@@ -163,12 +194,38 @@ export default function App() {
   pathRef.current = path;
   const account = accounts.find((a) => a.id === active);
   const online = !!active && connected.includes(active);
-  const visible = sortedEntries(entries, query, sort, asc);
+  const visible = useMemo(
+    () => sortedEntries(entries, query, sort, asc),
+    [entries, query, sort, asc],
+  );
+  const selectedSet = useMemo(() => new Set(selected), [selected]);
+  const clipboardSet = useMemo(
+    () => new Set(clipboard?.paths || []),
+    [clipboard],
+  );
   const marquee = useMarquee(
     selected,
     setSelected,
     active + path + query + view,
   );
+  // 选中态直接同步到 DOM：上千个条目时避免整棵列表重新渲染。
+  useLayoutEffect(() => {
+    const area = marquee.ref.current;
+    if (!area) return;
+    const cutMode = clipboard?.action === "move";
+    for (const node of area.querySelectorAll<HTMLElement>("[data-file-path]")) {
+      const target = node.dataset.filePath!;
+      const on = selectedSet.has(target);
+      if (node.classList.contains("selected") !== on)
+        node.classList.toggle("selected", on);
+      const cut = cutMode && clipboardSet.has(target);
+      if (node.classList.contains("cut") !== cut)
+        node.classList.toggle("cut", cut);
+      const aria = on ? "true" : "false";
+      if (node.getAttribute("aria-selected") !== aria)
+        node.setAttribute("aria-selected", aria);
+    }
+  }, [selectedSet, clipboard, clipboardSet, visible, view]);
   useEffect(() => {
     const dismiss = (event: Event) => {
       if (!(event.target as Element)?.closest?.(".context-menu"))
@@ -195,6 +252,11 @@ export default function App() {
         files: visible.filter((e) => mediaKind(e) === "image"),
       });
     else if (mediaKind(entry) === "video") setVideo(entry);
+    else if (previewable(entry.name))
+      window.open(
+        `/preview.html?path=${encodeURIComponent(entry.path)}`,
+        "_blank",
+      );
     else setDialog({ type: "properties", item: entry, value: "" });
   }
   useEffect(() => {
@@ -202,8 +264,11 @@ export default function App() {
     setVideo(null);
     clearMediaCache();
   }, [active, online]);
-  const picked = entries.filter((e) => selected.includes(e.path));
-  const currentName = path === "/" ? "所有共享文件夹" : path.split("/").pop();
+  const picked = useMemo(
+    () => entries.filter((e) => selectedSet.has(e.path)),
+    [entries, selectedSet],
+  );
+  const currentName = path === "/" ? "挂载目录" : path.split("/").pop();
   const running = transfers.filter((t) => t.status === "running").length;
   const reloadAccounts = async () => {
     const items = desktop ? await invoke<Account[]>("accounts") : [];
@@ -217,11 +282,20 @@ export default function App() {
         const items = desktop ? await invoke<Account[]>("accounts") : [];
         if (!alive) return;
         setAccounts(items);
+        const auth = await invoke<{
+          user: WebUser | null;
+          needsSetup: boolean;
+        }>("auth_state");
+        if (!alive) return;
+        setAuthUser(auth.user);
+        setNeedsSetup(auth.needsSetup);
         const restored = await restoreSession(
           items,
           localStorage.getItem("filedesk-last-account"),
-          (account) =>
-            invoke<string>("connect", { account, password: "", otp: "" }),
+          async (account) => {
+            await invoke("reconnect", { account });
+            return account.id;
+          },
         );
         if (!alive) return;
         if (restored.connectedId) {
@@ -253,7 +327,7 @@ export default function App() {
     return () => clearTimeout(t);
   }, [toast]);
   useEffect(() => {
-    localStorage.setItem("filedesk-favorites", JSON.stringify(favorites));
+    localStorage.setItem("filedesk-favorites-v2", JSON.stringify(favorites));
   }, [favorites]);
   const read = useCallback(
     async (id: string, target: string) =>
@@ -298,11 +372,11 @@ export default function App() {
   }, [refresh]);
   useEffect(() => {
     let alive = true;
-    setShares([]);
+    setRoots([]);
     if (!online) return;
     read(active, "/")
       .then((data) => {
-        if (alive) setShares(data);
+        if (alive) setRoots(data);
       })
       .catch(() => {});
     return () => {
@@ -312,22 +386,28 @@ export default function App() {
   function navigate(target: string) {
     if (!target.startsWith("/")) target = "/" + target;
     target = target.replace(/\/+$/, "") || "/";
+    const current = history[historyIndex];
+    const same = target === path && current === target;
     setPath(target);
     setEntries([]);
     setSelected([]);
     setQuery("");
     setContext(null);
     setAddressEdit(false);
-    const next = [...history.slice(0, historyIndex + 1), target];
+    const next = same
+      ? history
+      : [...history.slice(0, historyIndex + 1), target];
     setHistory(next);
-    setHistoryIndex(next.length - 1);
+    setHistoryIndex(same ? historyIndex : next.length - 1);
+    // 目标就是当前目录时 React 不会重新触发加载，需要手动刷新一次。
+    if (same) void refresh();
   }
   function switchAccount(id: string) {
     ++request.current;
     setActive(id);
     if (id) localStorage.setItem("filedesk-last-account", id);
     else localStorage.removeItem("filedesk-last-account");
-    setShares([]);
+    setRoots([]);
     setTreeListing(null);
     setError("");
     setEntries([]);
@@ -338,7 +418,12 @@ export default function App() {
     setQuery("");
     setClipboard(null);
   }
-  async function runOperation(action: string, name = "", target = path) {
+  async function runOperation(
+    action: string,
+    name = "",
+    target = path,
+    extra: Record<string, unknown> = {},
+  ) {
     if (busy) return;
     if (!online) {
       editAccount(account || blankAccount);
@@ -359,11 +444,18 @@ export default function App() {
         paths: selectedPaths,
         destination: target,
         name,
+        ...extra,
       });
       setTreeRevision((v) => v + 1);
       setTreeListing(null);
       setDialog(null);
-      setToast("操作已完成");
+      setToast(
+        action === "delete"
+          ? extra.permanent
+            ? "已彻底删除"
+            : "已移到回收站"
+          : "操作已完成",
+      );
       if (action === "move") setClipboard(null);
       if (activeRef.current === id && pathRef.current === originalPath)
         await refresh();
@@ -391,7 +483,7 @@ export default function App() {
     fn: (id: string) => Promise<unknown>,
     destination?: string,
   ) {
-    const id = crypto.randomUUID();
+    const id = newTaskId();
     setTransfers((t) => [
       { id, name, direction, done: 0, total: 0, status: "running" },
       ...t,
@@ -424,24 +516,47 @@ export default function App() {
       return null;
     }
   }
-  async function uploadPaths(paths: string[]) {
+  async function uploadPaths(files: File[]) {
     const id = activeRef.current,
       destination = pathRef.current;
     if (!id || !connected.includes(id)) {
-      setToast("请先登录 NAS 后上传");
+      setToast("请先登录后上传");
       return;
     }
     if (destination === "/") {
-      setToast("请先进入一个共享文件夹");
+      setToast("请先进入一个文件夹");
       return;
     }
-    await task(
-      paths.length === 1
-        ? paths[0].split(/[\\/]/).pop()!
-        : `${paths.length} 个上传项目`,
-      "upload",
-      (taskId) => invoke("upload", { id, paths, destination, taskId }),
-    );
+    if (!files.length) return;
+    const name =
+      files.length === 1 ? files[0].name : `${files.length} 个上传项目`;
+    await task(name, "upload", async () => {
+      for (const file of files) {
+        const relative =
+          (file as File & { webkitRelativePath?: string }).webkitRelativePath ||
+          file.name;
+        const segments = relative.split("/").filter(Boolean);
+        let directory = destination;
+        for (const segment of segments.slice(0, -1)) {
+          directory = `${directory.replace(/\/+$/, "")}/${segment}`;
+          try {
+            await invoke("operate", {
+              id,
+              action: "mkdir",
+              paths: [],
+              destination: directory,
+              name: segment,
+            });
+          } catch {
+            // Directory already exists; keep walking.
+          }
+        }
+        const fileName = segments[segments.length - 1] || file.name;
+        const target = `${directory.replace(/\/+$/, "")}/${fileName}`;
+        await uploadOne(id, target, fileName, file);
+      }
+      return undefined;
+    });
     if (activeRef.current === id && pathRef.current === destination)
       await refresh();
   }
@@ -457,7 +572,8 @@ export default function App() {
         if (payload.type === "enter" || payload.type === "over")
           setDragOver(true);
         else setDragOver(false);
-        if (payload.type === "drop") void uploadRef.current(payload.paths);
+        if (payload.type === "drop")
+          void uploadRef.current(payload.paths || []);
       })
       .then((off) => {
         if (dead) off();
@@ -482,24 +598,22 @@ export default function App() {
   }, []);
   async function chooseUpload(directory = false) {
     if (!online) {
-      setToast("连接 NAS 后即可上传文件或文件夹");
+      setToast("登录后即可上传文件或文件夹");
       return;
     }
     const files = await open({ multiple: true, directory });
-    if (files) await uploadPaths(Array.isArray(files) ? files : [files]);
+    if (files && files.length) await uploadPaths(files);
   }
   async function downloadSelection() {
     if (!picked.length) return;
     if (!online) {
-      setToast("请先登录 NAS 后下载");
+      setToast("请先登录后下载");
       return;
     }
     const name =
       picked.length === 1 && !picked[0].isdir
         ? picked[0].name
         : `${picked.length === 1 ? picked[0].name : "FileDesk-下载"}.zip`;
-    const destination = await save({ defaultPath: name });
-    if (!destination) return;
     await task(
       name,
       "download",
@@ -507,16 +621,16 @@ export default function App() {
         invoke("download", {
           id: active,
           paths: selected,
-          destination,
+          destination: name,
           taskId,
         }),
-      destination,
+      name,
     );
   }
   async function prepare() {
     if (picked.length !== 1 || picked[0].isdir) return;
     if (!online) {
-      setToast("原生拖出需要连接 NAS 并先缓存文件");
+      setToast("原生拖出需要登录并先缓存文件");
       return;
     }
     const item = picked[0],
@@ -536,7 +650,7 @@ export default function App() {
   }
   async function share() {
     if (!online) {
-      setToast("请连接 NAS 后创建分享链接");
+      setToast("请登录后创建分享链接");
       return;
     }
     try {
@@ -549,45 +663,81 @@ export default function App() {
       });
       setDialog({
         type: "share",
-        value: result.links?.map((l) => l.url).join("\n") || "NAS 未返回链接",
+        value: result.links?.map((l) => l.url).join("\n") || "未返回链接",
       });
     } catch (e) {
       setError(String(e));
     }
   }
-  function select(entry: Entry, index: number, event: React.MouseEvent) {
-    if (event.shiftKey) {
-      setSelected(
-        visible
-          .slice(
-            Math.min(anchor.current, index),
-            Math.max(anchor.current, index) + 1,
-          )
-          .map((e) => e.path),
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
+  const selectedRef = useRef(selected);
+  selectedRef.current = selected;
+  const preparedRef = useRef(prepared);
+  preparedRef.current = prepared;
+  const openRef = useRef(openEntry);
+  openRef.current = openEntry;
+  const handleOpen = useCallback((entry: Entry) => {
+    openRef.current(entry);
+  }, []);
+  const handleSelect = useCallback(
+    (entry: Entry, index: number, event: React.MouseEvent) => {
+      const list = visibleRef.current;
+      if (event.shiftKey) {
+        setSelected(
+          list
+            .slice(
+              Math.min(anchor.current, index),
+              Math.max(anchor.current, index) + 1,
+            )
+            .map((item) => item.path),
+        );
+      } else if (event.ctrlKey || event.metaKey) {
+        setSelected((current) =>
+          current.includes(entry.path)
+            ? current.filter((item) => item !== entry.path)
+            : [...current, entry.path],
+        );
+        anchor.current = index;
+      } else {
+        setSelected([entry.path]);
+        anchor.current = index;
+      }
+    },
+    [],
+  );
+  const handleMenu = useCallback((entry: Entry, event: React.MouseEvent) => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (!selectedRef.current.includes(entry.path)) setSelected([entry.path]);
+    setContext({
+      x: Math.min(event.clientX, window.innerWidth - 250),
+      y: Math.min(event.clientY, window.innerHeight - 400),
+    });
+  }, []);
+  const handlePrepare = useCallback(
+    (entry: Entry, event: React.PointerEvent) => {
+      event.stopPropagation();
+      const ready = preparedRef.current[activeRef.current + entry.path];
+      if (!ready) return;
+      void invoke("native_drag", { paths: [ready] }).catch((error) =>
+        setError(String(error)),
       );
-    } else if (event.ctrlKey || event.metaKey) {
-      setSelected((s) =>
-        s.includes(entry.path)
-          ? s.filter((p) => p !== entry.path)
-          : [...s, entry.path],
-      );
-      anchor.current = index;
-    } else {
-      setSelected([entry.path]);
-      anchor.current = index;
-    }
-  }
+    },
+    [],
+  );
   const keys = useRef<(e: KeyboardEvent) => void>(() => {});
   keys.current = (e) => {
     if (
       preview ||
       video ||
       accountOpen ||
+      trashOpen ||
+      auditOpen ||
       dialog ||
       busy ||
-      (e.target as HTMLElement).closest(
-        "input,textarea,select,[contenteditable='true']",
-      )
+      (e.target instanceof Element &&
+        e.target.closest("input,textarea,select,[contenteditable='true']"))
     )
       return;
     const cmd = e.ctrlKey || e.metaKey;
@@ -646,37 +796,26 @@ export default function App() {
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
   }, []);
-  async function login(e: React.FormEvent) {
-    e.preventDefault();
-    if (!desktop) {
-      setAccountError("浏览器是界面预览，请启动 Windows 桌面版连接 NAS。");
-      return;
-    }
-    setConnecting(true);
+  async function handleSession() {
+    const items = await reloadAccounts();
+    const auth = await invoke<{ user: WebUser | null; needsSetup: boolean }>(
+      "auth_state",
+    );
+    setAuthUser(auth.user);
+    setNeedsSetup(auth.needsSetup);
     setAccountError("");
-    try {
-      const id = await invoke<string>("connect", {
-        account: editing,
-        password,
-        otp,
-      });
-      await reloadAccounts();
-      setConnected((c) => [...new Set([...c, id])]);
-      switchAccount(id);
+    if (auth.user) {
+      setAccounts(items);
+      setConnected([auth.user.username]);
+      switchAccount(auth.user.username);
       setAccountOpen(false);
-      setPassword("");
-      setOtp("");
-      setToast("已连接到 " + editing.name);
-    } catch (e) {
-      setAccountError(String(e));
-    } finally {
-      setConnecting(false);
+    } else {
+      setConnected([]);
+      switchAccount("");
     }
   }
   function editAccount(a: Account) {
     setEditing({ ...a });
-    setPassword("");
-    setOtp("");
     setAccountError("");
     setAccountOpen(true);
   }
@@ -775,9 +914,7 @@ export default function App() {
             <Folder size={23} />
           </span>
           <b>FileDesk</b>
-          <span className="beta">BETA</span>
         </div>
-        <div className="workspace-label">我的存储空间</div>
         <button
           disabled={starting}
           className={`account-card ${online ? "" : "disconnected"}`}
@@ -789,44 +926,15 @@ export default function App() {
             <i />
           </span>
           <span>
-            <strong>{account?.name || "登录 Synology"}</strong>
+            <strong>{account?.name || "登录"}</strong>
             <small>
               {account
-                ? `${account.username} · ${online ? "已连接" : "未连接"}`
-                : "添加账号，连接你的 NAS"}
+                ? `${account.username} · ${online ? "已登录" : "未登录"}`
+                : "未登录"}
             </small>
           </span>
           <ChevronDown size={15} />
         </button>
-        <div className="account-switch">
-          <ChoiceMenu
-            label="切换账号"
-            heading="我的账号"
-            disabled={starting}
-            value={active}
-            placeholder={accounts.length ? "选择账号" : "暂无账号"}
-            triggerClass="account-choice-trigger"
-            showIcon
-            options={accounts.map((a) => ({
-              value: a.id,
-              label: a.name,
-              hint: `${a.username} · ${connected.includes(a.id) ? "已连接" : "未连接"}`,
-              icon: <Server size={16} />,
-            }))}
-            onChange={(id) => {
-              const a = accounts.find((a) => a.id === id);
-              if (a && !connected.includes(a.id)) editAccount(a);
-              else switchAccount(id);
-            }}
-          />
-          <button
-            disabled={starting}
-            title="添加账号"
-            onClick={() => editAccount(blankAccount)}
-          >
-            <Plus size={17} />
-          </button>
-        </div>
         <section className="quick-access" aria-label="快速访问">
           <div className="section-label">
             <Star size={12} />
@@ -850,7 +958,7 @@ export default function App() {
                     onClick={() => navigate(f.path)}
                   >
                     <Star size={15} />
-                    <span>{f.path.split("/").pop() || "所有文件"}</span>
+                    <span>{f.path.split("/").pop() || "挂载目录"}</span>
                   </button>
                   <button
                     className="favorite-remove"
@@ -865,48 +973,58 @@ export default function App() {
                 </div>
               ))}
             {!favorites.some((f) => f.id === active) && (
-              <p className="sidebar-hint">点击路径栏 ☆，固定常用文件夹</p>
+              <p className="sidebar-hint">暂无收藏</p>
             )}
           </div>
         </section>
-        <nav aria-label="文件夹导航">
+        <nav aria-label="目录导航">
+          <div className="section-label">
+            挂载目录<span>{roots.length}</span>
+          </div>
           <button
             className={online && path === "/" ? "nav-item active" : "nav-item"}
             disabled={!online}
             onClick={() => navigate("/")}
           >
             <HardDrive size={17} />
-            所有文件<span>{shares.length}</span>
+            全部
           </button>
-          <div className="section-label">
-            共享文件夹<span>{shares.length}</span>
-          </div>
           <DirectoryTree
             key={`${active}:${treeRevision}`}
             id={active}
             path={path}
-            roots={shares}
+            roots={roots}
             listing={treeListing?.id === active ? treeListing : null}
             read={read}
             onNavigate={navigate}
           />
-          {!shares.length && (
-            <p className="sidebar-hint">
-              {online ? "暂无共享文件夹" : "连接 NAS 后显示目录"}
-            </p>
+          {!roots.length && (
+            <p className="sidebar-hint">{online ? "未挂载目录" : "未登录"}</p>
+          )}
+          <div className="section-label">工具</div>
+          <button
+            className="nav-item"
+            disabled={!online}
+            onClick={() => setTrashOpen(true)}
+          >
+            <Trash2 size={17} />
+            回收站
+          </button>
+          {authUser?.admin && (
+            <button
+              className="nav-item"
+              disabled={!online}
+              onClick={() => setAuditOpen(true)}
+            >
+              <History size={17} />
+              审计日志
+            </button>
           )}
         </nav>
-        <div className="sidebar-bottom">
-          <div>
-            <ShieldCheck size={17} />
-            <span>{"密码存储于系统凭据库"}</span>
-          </div>
-        </div>
       </aside>
       <main>
         <header>
           <div>
-            <span className="eyebrow">FILE STATION CLIENT</span>
             <h1>
               {currentName}
               <span>{account?.name || "未登录"}</span>
@@ -977,9 +1095,7 @@ export default function App() {
               />
             ) : (
               <>
-                <button onClick={() => navigate("/")}>
-                  {account?.name || "Synology"}
-                </button>
+                <button onClick={() => navigate("/")}>挂载目录</button>
                 {path
                   .split("/")
                   .filter(Boolean)
@@ -1209,96 +1325,29 @@ export default function App() {
               }
             >
               {visible.map((entry, index) => (
-                <div
+                <FileEntry
                   key={entry.path}
-                  data-file-path={entry.path}
-                  role="button"
-                  tabIndex={0}
-                  aria-label={entry.name}
-                  aria-selected={selected.includes(entry.path)}
-                  className={`file-entry ${selected.includes(entry.path) ? "selected" : ""} ${clipboard?.action === "move" && clipboard.paths.includes(entry.path) ? "cut" : ""}`}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    select(entry, index, e);
-                  }}
-                  onDoubleClick={() => openEntry(entry)}
-                  onContextMenu={(e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    if (!selected.includes(entry.path))
-                      setSelected([entry.path]);
-                    setContext({
-                      x: Math.min(e.clientX, window.innerWidth - 250),
-                      y: Math.min(e.clientY, window.innerHeight - 400),
-                    });
-                  }}
-                >
-                  <span className="selection-check">
-                    {selected.includes(entry.path) && <Check size={12} />}
-                  </span>
-                  <MediaThumbnail
-                    key={`${active}:${entry.path}:${mediaRevision}`}
-                    id={active}
-                    entry={entry}
-                    large={view === "grid"}
-                    fallback={
-                      <FileIcon entry={entry} large={view === "grid"} />
-                    }
-                  />
-                  <span className="file-name" title={entry.name}>
-                    {entry.name}
-                  </span>
-                  {view === "grid" ? (
-                    <span className="file-meta">
-                      {entry.isdir ? "文件夹" : size(entry.additional?.size)}
-                    </span>
-                  ) : (
-                    <>
-                      <span className="file-date">
-                        {entry.additional?.time?.mtime
-                          ? new Date(
-                              entry.additional.time.mtime * 1000,
-                            ).toLocaleDateString("zh-CN")
-                          : "—"}
-                      </span>
-                      <span className="file-type">
-                        {entry.isdir
-                          ? "文件夹"
-                          : entry.name.split(".").pop()?.toUpperCase() +
-                            " 文件"}
-                      </span>
-                      <span className="file-size">
-                        {entry.isdir ? "—" : size(entry.additional?.size)}
-                      </span>
-                    </>
-                  )}
-                  {prepared[active + entry.path] && (
-                    <button
-                      className="drag-ready"
-                      title="按住并拖到资源管理器"
-                      onPointerDown={(e) => {
-                        if (e.button !== 0) return;
-                        e.stopPropagation();
-                        void invoke("native_drag", {
-                          paths: [prepared[active + entry.path]],
-                        }).catch((e) => setError(String(e)));
-                      }}
-                    >
-                      <Grip size={16} />
-                    </button>
-                  )}
-                </div>
+                  id={active}
+                  entry={entry}
+                  index={index}
+                  grid={view === "grid"}
+                  thumb={view === "grid" && gridSize !== "small"}
+                  thumbWidth={
+                    gridSize === "huge" ? 560 : gridSize === "large" ? 420 : 360
+                  }
+                  prepared={!!prepared[active + entry.path]}
+                  mediaRevision={mediaRevision}
+                  onOpen={handleOpen}
+                  onSelect={handleSelect}
+                  onMenu={handleMenu}
+                  onPrepare={handlePrepare}
+                />
               ))}
             </div>
             {!visible.length && !busy && online && (
               <div className="empty">
                 <Folder size={52} strokeWidth={1} />
-                <h3>{query ? "没有找到匹配的文件" : "这里还没有文件"}</h3>
-                <p>
-                  {query
-                    ? "试试其他关键词"
-                    : "将文件或文件夹拖到这里，轻松上传到 NAS"}
-                </p>
+                <h3>{query ? "无匹配结果" : "暂无文件"}</h3>
                 {!query && path !== "/" && (
                   <button
                     className="primary"
@@ -1313,29 +1362,19 @@ export default function App() {
             {starting && !online && (
               <div className="empty" role="status">
                 <LoaderCircle className="spin" size={32} />
-                <h3>正在自动登录…</h3>
-                <p>正在恢复上次使用的账号</p>
+                <h3>正在登录…</h3>
               </div>
             )}
             {!starting && !online && !busy && (
               <div className="empty">
                 <Server size={40} />
-                <h3>
-                  {accounts.length
-                    ? "登录后浏览 NAS 文件"
-                    : "连接你的第一台 NAS"}
-                </h3>
-                <p>
-                  {accounts.length
-                    ? "点击左上角账号卡片登录，文件将在连接后显示。"
-                    : "点击左上角账号卡片添加账号，开始管理文件。"}
-                </p>
+                <h3>未登录</h3>
               </div>
             )}
             {busy && !entries.length && (
               <div className="empty">
                 <LoaderCircle className="spin" />
-                <p>正在读取文件…</p>
+                <h3>正在读取…</h3>
               </div>
             )}
             {dragOver && (
@@ -1359,12 +1398,10 @@ export default function App() {
                   <PanelRightClose size={18} />
                 </button>
               </div>
-              <p className="panel-subtitle">文件传输状态 · 当前会话</p>
               {!transfers.length ? (
                 <div className="transfer-empty">
                   <ArrowDownToLine size={35} />
-                  <p>所有传输，都在这里</p>
-                  <small>上传或下载文件后可查看进度</small>
+                  <p>暂无传输</p>
                 </div>
               ) : (
                 transfers.map((t) => (
@@ -1440,12 +1477,6 @@ export default function App() {
                   清除已结束任务
                 </button>
               )}
-              <div className="transfer-tip">
-                <ShieldCheck size={17} />
-                <span>
-                  同名文件不会被自动覆盖。拖出前请先通过右键菜单准备文件。
-                </span>
-              </div>
             </aside>
           )}
         </div>
@@ -1464,8 +1495,7 @@ export default function App() {
             {clipboard &&
               `${clipboard.paths.length} 项待${clipboard.action === "move" ? "移动" : "复制"} · Ctrl V 粘贴`}
             {online && <span className="footer-dot" />}
-            {account?.address || "尚未连接 NAS"}
-            <span className="footer-tag">DSM 7.2</span>
+            <span className="footer-tag">fnOS</span>
           </span>
         </footer>
       </main>
@@ -1495,256 +1525,27 @@ export default function App() {
           onClose={() => setPreview(null)}
         />
       )}
+      {trashOpen && (
+        <TrashPanel
+          admin={!!authUser?.admin}
+          onClose={() => setTrashOpen(false)}
+          onChanged={() => {
+            setTreeRevision((v) => v + 1);
+            setTreeListing(null);
+            void refresh();
+          }}
+          toast={setToast}
+        />
+      )}
+      {auditOpen && <AuditPanel onClose={() => setAuditOpen(false)} />}
       {accountOpen && (
-        <div className="modal-backdrop">
-          <div className="account-modal">
-            <div className="modal-heading">
-              <div>
-                <span className="eyebrow">YOUR CONNECTIONS</span>
-                <h2>连接你的存储空间</h2>
-              </div>
-              <button
-                disabled={connecting}
-                aria-label="关闭账号管理"
-                onClick={() => setAccountOpen(false)}
-              >
-                <X />
-              </button>
-            </div>
-            <div className="account-modal-body">
-              <aside>
-                <div className="account-list-content">
-                  <b>我的账号</b>
-                  {accounts.map((a) => (
-                    <div
-                      className={`saved-account ${editing.id === a.id ? "selected" : ""}`}
-                      key={a.id}
-                    >
-                      <button
-                        onClick={() => {
-                          if (!connecting) editAccount(a);
-                        }}
-                      >
-                        <Server size={18} />
-                        <span>
-                          {a.name}
-                          <small>{a.username}</small>
-                        </span>
-                        {connected.includes(a.id) && <i />}
-                      </button>
-                    </div>
-                  ))}
-                  <button
-                    className="add-account"
-                    disabled={connecting}
-                    onClick={() => editAccount(blankAccount)}
-                  >
-                    <Plus size={17} />
-                    添加账号
-                  </button>
-                  <p>每个账号拥有独立会话。可同时连接同一台或不同 NAS。</p>
-                </div>
-                <UpdateControl
-                  update={updates}
-                  transfersRunning={running > 0}
-                />
-              </aside>
-              <form onSubmit={login}>
-                <div className="form-tabs">
-                  <button
-                    type="button"
-                    className={editing.mode === "direct" ? "selected" : ""}
-                    onClick={() => setEditing({ ...editing, mode: "direct" })}
-                  >
-                    IP / 域名
-                  </button>
-                  <button
-                    type="button"
-                    className={
-                      editing.mode === "quickconnect" ? "selected" : ""
-                    }
-                    onClick={() =>
-                      setEditing({ ...editing, mode: "quickconnect" })
-                    }
-                  >
-                    QuickConnect <small>实验性</small>
-                  </button>
-                </div>
-                <label>
-                  账号名称
-                  <input
-                    required
-                    placeholder="例如：家里的 NAS"
-                    value={editing.name}
-                    onChange={(e) =>
-                      setEditing({ ...editing, name: e.target.value })
-                    }
-                  />
-                </label>
-                <label>
-                  {editing.mode === "direct" ? "NAS 地址" : "QuickConnect ID"}
-                  <input
-                    required
-                    placeholder={
-                      editing.mode === "direct"
-                        ? "https://192.168.1.10:5001"
-                        : "你的 QuickConnect ID"
-                    }
-                    value={editing.address}
-                    onChange={(e) =>
-                      setEditing({ ...editing, address: e.target.value })
-                    }
-                  />
-                </label>
-                {editing.mode === "quickconnect" && (
-                  <>
-                    <p className="form-note">
-                      自动发现并验证 HTTPS
-                      连接。第三方连接可能受中继和证书限制。
-                    </p>
-                    <label>
-                      备用直连地址（可选）
-                      <input
-                        placeholder="https://nas.example.com:5001"
-                        value={editing.fallback}
-                        onChange={(e) =>
-                          setEditing({ ...editing, fallback: e.target.value })
-                        }
-                      />
-                    </label>
-                  </>
-                )}
-                <div className="form-row">
-                  <label>
-                    用户名
-                    <input
-                      required
-                      autoComplete="username"
-                      value={editing.username}
-                      onChange={(e) =>
-                        setEditing({ ...editing, username: e.target.value })
-                      }
-                    />
-                  </label>
-                  <label>
-                    密码
-                    <input
-                      type="password"
-                      autoComplete="current-password"
-                      placeholder={
-                        editing.id ? "留空使用已保存密码" : "DSM 登录密码"
-                      }
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                    />
-                  </label>
-                </div>
-                <label>
-                  双重验证码（启用 2FA 时填写）
-                  <input
-                    value={otp}
-                    inputMode="numeric"
-                    placeholder="6 位动态验证码"
-                    onChange={(e) => setOtp(e.target.value)}
-                  />
-                </label>
-                <label className="checkbox">
-                  <input
-                    type="checkbox"
-                    checked={editing.remember}
-                    onChange={(e) =>
-                      setEditing({ ...editing, remember: e.target.checked })
-                    }
-                  />
-                  使用系统凭据库记住密码
-                </label>
-                <label className="checkbox">
-                  <input
-                    type="checkbox"
-                    checked={editing.insecure}
-                    onChange={(e) =>
-                      setEditing({ ...editing, insecure: e.target.checked })
-                    }
-                  />
-                  信任无效 / 自签名证书（仅限可信 NAS）
-                </label>
-                {editing.insecure && (
-                  <p className="form-note warning">
-                    此账号将跳过 TLS 证书校验。
-                  </p>
-                )}
-                {accountError && (
-                  <div className="form-error">{accountError}</div>
-                )}
-                <div className="form-actions">
-                  {editing.id && (
-                    <>
-                      <button
-                        type="button"
-                        disabled={connecting}
-                        title="移除此账号与保存的凭据"
-                        onClick={async () => {
-                          try {
-                            await invoke("remove_account", { id: editing.id });
-                            if (active === editing.id) switchAccount("");
-                            setConnected((c) =>
-                              c.filter((x) => x !== editing.id),
-                            );
-                            const remaining = await reloadAccounts();
-                            const next =
-                              remaining.find(
-                                (a) => a.id === active && a.id !== editing.id,
-                              ) || remaining[0];
-                            if (active === editing.id)
-                              switchAccount(next?.id || "");
-                            editAccount(next || blankAccount);
-                          } catch (e) {
-                            setAccountError(String(e));
-                          }
-                        }}
-                      >
-                        <Trash2 size={16} />
-                      </button>
-                      {connected.includes(editing.id) && (
-                        <button
-                          type="button"
-                          disabled={connecting}
-                          title="断开连接"
-                          onClick={async () => {
-                            try {
-                              await invoke("disconnect", { id: editing.id });
-                              setConnected((c) =>
-                                c.filter((x) => x !== editing.id),
-                              );
-                              if (active === editing.id)
-                                switchAccount(editing.id);
-                            } catch (e) {
-                              setAccountError(String(e));
-                            }
-                          }}
-                        >
-                          <LogOut size={16} />
-                        </button>
-                      )}
-                    </>
-                  )}
-                  <button
-                    className="primary"
-                    type="submit"
-                    disabled={connecting}
-                  >
-                    {connecting ? (
-                      <LoaderCircle className="spin" size={17} />
-                    ) : (
-                      <Link size={17} />
-                    )}{" "}
-                    {connecting ? "正在连接…" : "连接 NAS"}
-                  </button>
-                </div>
-              </form>
-            </div>
-          </div>
-        </div>
+        <AccountPanel
+          user={authUser}
+          needsSetup={needsSetup}
+          onClose={() => setAccountOpen(false)}
+          onSession={handleSession}
+          toast={setToast}
+        />
       )}
       {dialog && (
         <div className="modal-backdrop">
@@ -1773,8 +1574,8 @@ export default function App() {
             </div>
             {dialog.type === "delete" ? (
               <p>
-                确定删除所选的 {selected.length} 个项目？是否进入回收站取决于
-                NAS 共享文件夹的设置。
+                确定删除所选的 {selected.length} 个项目？默认移入回收站，30
+                天内可还原。
               </p>
             ) : dialog.type === "properties" ? (
               <div className="properties">
@@ -1824,18 +1625,30 @@ export default function App() {
                   ? "关闭"
                   : "取消"}
               </button>
-              {!["properties", "share"].includes(dialog.type) && (
-                <button
-                  type="submit"
-                  disabled={busy}
-                  className={dialog.type === "delete" ? "danger" : "primary"}
-                >
-                  {busy
-                    ? "处理中…"
-                    : dialog.type === "delete"
-                      ? "确认删除"
-                      : "确定"}
-                </button>
+              {dialog.type === "delete" ? (
+                <>
+                  <button
+                    type="button"
+                    className="danger"
+                    disabled={busy}
+                    onClick={() =>
+                      void runOperation("delete", "", path, {
+                        permanent: true,
+                      })
+                    }
+                  >
+                    彻底删除
+                  </button>
+                  <button type="submit" className="primary" disabled={busy}>
+                    {busy ? "处理中…" : "移到回收站"}
+                  </button>
+                </>
+              ) : (
+                !["properties", "share"].includes(dialog.type) && (
+                  <button type="submit" disabled={busy} className="primary">
+                    {busy ? "处理中…" : "确定"}
+                  </button>
+                )
               )}
             </div>
           </form>

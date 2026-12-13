@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
-import { invoke, isTauri } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { invoke, isTauri, listen } from "./webApi";
 import { CheckCircle2, Download, LoaderCircle, RefreshCw } from "lucide-react";
 import { version } from "../package.json";
 import { size } from "./model";

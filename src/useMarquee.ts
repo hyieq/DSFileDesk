@@ -42,6 +42,20 @@ export default function useMarquee(
       y: e.clientY - bounds.top + pane.scrollTop,
     };
     const base = e.ctrlKey || e.metaKey || e.shiftKey ? [...selected] : [];
+    // 拖动期间布局不变，先量一次位置，后续每帧只做数值比较，避免反复触发布局。
+    const rects = Array.from(
+      pane.querySelectorAll<HTMLElement>("[data-file-path]"),
+    ).map((el) => {
+      const q = el.getBoundingClientRect();
+      return {
+        path: el.dataset.filePath!,
+        left: q.left - bounds.left + pane.scrollLeft,
+        right: q.right - bounds.left + pane.scrollLeft,
+        top: q.top - bounds.top + pane.scrollTop,
+        bottom: q.bottom - bounds.top + pane.scrollTop,
+      };
+    });
+    let signature = "";
     let x = e.clientX,
       y = e.clientY,
       moved = false,
@@ -70,23 +84,14 @@ export default function useMarquee(
           width: b.right - b.left,
           height: b.bottom - b.top,
         });
-        const hits = Array.from(
-          pane.querySelectorAll<HTMLElement>("[data-file-path]"),
-        )
-          .filter((el) => {
-            const q = el.getBoundingClientRect();
-            return intersects(
-              {
-                left: q.left - r.left + pane.scrollLeft,
-                right: q.right - r.left + pane.scrollLeft,
-                top: q.top - r.top + pane.scrollTop,
-                bottom: q.bottom - r.top + pane.scrollTop,
-              },
-              b,
-            );
-          })
-          .map((el) => el.dataset.filePath!);
-        onSelect([...new Set([...base, ...hits])]);
+        const hits = rects
+          .filter((q) => intersects(q, b))
+          .map((q) => q.path);
+        const next = hits.join("|");
+        if (next !== signature) {
+          signature = next;
+          onSelect([...new Set([...base, ...hits])]);
+        }
       }
       frame = requestAnimationFrame(draw);
     };

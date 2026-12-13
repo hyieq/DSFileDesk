@@ -1,6 +1,6 @@
 //! GitHub Releases updater. Downloads stay in the application cache until the
 //! user chooses Install; a release asset's SHA-256 is verified before execution.
-use crate::{synology::network, Result};
+use crate::{fnos::network, Result};
 use futures_util::StreamExt;
 use reqwest::{Client, Url};
 use semver::Version;

@@ -1,4 +1,4 @@
-use crate::synology::{decode, network, Session};
+use crate::fnos::{network, validate_path, with_access_code, Session};
 use crate::{session, AppState, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use futures_util::StreamExt;
@@ -36,64 +36,72 @@ fn image_mime(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
-async fn fetch(s: &Session, path: &str, original: bool, preview: bool) -> Result<Media> {
-    let api = if original {
-        "SYNO.FileStation.Download"
+async fn fetch(s: &Session, path: &str, original: bool, _preview: bool) -> Result<Media> {
+    let path = validate_path(path)?;
+    // fnOS exposes a temporary download token for any file, including images.
+    let body = serde_json::json!({
+        "accessToken": s.access_token,
+        "paths": [path],
+        "noZipWhenSingleFile": true,
+    });
+    let token_response = with_access_code(
+        s.client
+            .post(format!("{}/ogh/ac/h/multiple-download", s.base))
+            .bearer_auth(&s.access_token), s)
+        .json(&body)
+        .timeout(Duration::from_secs(30))
+        .send()
+        .await
+        .map_err(network)?
+        .error_for_status()
+        .map_err(network)?;
+    let value: serde_json::Value = token_response.json().await.map_err(network)?;
+    let token = value
+        .get("token")
+        .and_then(|v| v.as_str())
+        .ok_or("NAS 未返回预览令牌")?;
+    let limit = if original {
+        32 * 1024 * 1024usize
     } else {
-        "SYNO.FileStation.Thumb"
+        2 * 1024 * 1024usize
     };
-    let (url, version) = s.endpoint(api)?;
-    let mut params = vec![
-        ("api", api.to_owned()),
-        ("version", version.to_string()),
-        ("method", if original { "download" } else { "get" }.into()),
-        ("_sid", s.sid.clone()),
-        (
-            "path",
-            if original {
-                serde_json::json!([path]).to_string()
-            } else {
-                serde_json::json!(path).to_string()
-            },
-        ),
-    ];
-    if original {
-        params.push(("mode", "open".into()));
-    } else {
-        params.push(("size", if preview { "large" } else { "medium" }.into()));
+    let mut request = with_access_code(
+        s.client
+            .get(format!("{}/ogh/ac/h/multiple-download", s.base))
+            .query(&[("token", token)])
+            .bearer_auth(&s.access_token), s);
+    if !original {
+        request = request.header("Range", format!("bytes=0-{}", limit - 1));
     }
-    let response = s
-        .client
-        .get(url)
-        .query(&params)
+    let response = request
         .timeout(Duration::from_secs(45))
         .send()
         .await
         .map_err(network)?
         .error_for_status()
         .map_err(network)?;
-    let limit = if original {
-        32 * 1024 * 1024
-    } else {
-        2 * 1024 * 1024
-    };
-    if response.content_length().is_some_and(|n| n > limit) {
+    if response.content_length().is_some_and(|n| n > limit as u64) {
         return Err("图片过大，原图预览上限为 32 MB".into());
     }
     let mut bytes = Vec::new();
     let mut stream = response.bytes_stream();
     while let Some(chunk) = stream.next().await {
         let chunk = chunk.map_err(network)?;
-        if bytes.len() + chunk.len() > limit as usize {
-            return Err("图片超过预览大小限制".into());
+        if bytes.len() + chunk.len() > limit {
+            break;
         }
         bytes.extend_from_slice(&chunk);
     }
     let mime = match image_mime(&bytes) {
         Some(mime) => mime,
         None => {
-            if let Ok(json) = serde_json::from_slice(&bytes) {
-                decode(json)?;
+            if let Ok(json) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+                if json.get("result").and_then(|v| v.as_str()) == Some("fail") {
+                    return Err(format!(
+                        "NAS 拒绝预览：{}",
+                        json.get("errmsg").and_then(|v| v.as_str()).unwrap_or("未知错误")
+                    ));
+                }
             }
             return Err("NAS 未生成缩略图，或图片格式无法预览".into());
         }
@@ -168,74 +176,80 @@ pub fn set_appearance(window: tauri::WebviewWindow, dark: bool) -> Result<()> {
 mod tests {
     use super::*;
     #[tokio::test]
-    async fn thumbnail_protocol_validates_payload_size_and_api_errors() {
+    async fn preview_requests_token_then_streams_image_bytes() {
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let worker = std::thread::spawn(move || {
-            let bodies: Vec<(Vec<u8>, usize)> = vec![
-                (b"\xff\xd8\xff\xe0".to_vec(), 4),
-                (br#"{"success":false,"error":{"code":119}}"#.to_vec(), 0),
-                (vec![], 40 * 1024 * 1024),
-            ];
-            let mut requests = vec![];
-            for (body, declared) in bodies {
-                let (mut socket, _) = listener.accept().unwrap();
-                socket
-                    .set_read_timeout(Some(Duration::from_secs(5)))
-                    .unwrap();
-                let mut request = Vec::new();
-                let mut buffer = [0; 4096];
-                while !request.windows(4).any(|w| w == b"\r\n\r\n") {
-                    let n = socket.read(&mut buffer).unwrap();
-                    assert!(n > 0);
-                    request.extend_from_slice(&buffer[..n]);
+            let mut requests = Vec::new();
+            // First request: token exchange.
+            let (mut socket, _) = listener.accept().unwrap();
+            socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut request = Vec::new();
+            let mut buffer = [0; 4096];
+            while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = socket.read(&mut buffer).unwrap();
+                assert!(n > 0);
+                request.extend_from_slice(&buffer[..n]);
+                let headers = String::from_utf8_lossy(&request);
+                if let Some(end) = headers.find("\r\n\r\n") {
+                    let len = headers
+                        .lines()
+                        .find_map(|line| {
+                            line.to_lowercase()
+                                .strip_prefix("content-length:")
+                                .and_then(|v| v.trim().parse::<usize>().ok())
+                        })
+                        .unwrap_or(0);
+                    if request.len() >= end + 4 + len {
+                        break;
+                    }
                 }
-                requests.push(String::from_utf8(request).unwrap());
-                write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",if declared==0 {body.len()} else {declared}).unwrap();
-                socket.write_all(&body).unwrap();
             }
+            requests.push(String::from_utf8(request).unwrap());
+            let body = br#"{"token":"dl-token"}"#;
+            write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),std::str::from_utf8(body).unwrap()).unwrap();
+            // Second request: image bytes.
+            let (mut socket, _) = listener.accept().unwrap();
+            socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut request = Vec::new();
+            while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = socket.read(&mut buffer).unwrap();
+                assert!(n > 0);
+                request.extend_from_slice(&buffer[..n]);
+                break;
+            }
+            requests.push(String::from_utf8(request).unwrap());
+            let bytes = b"\xff\xd8\xff\xe0";
+            write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",bytes.len()).unwrap();
+            socket.write_all(bytes).unwrap();
             requests
         });
         let s = Session {
             client: reqwest::Client::new(),
             base,
-            sid: "test-session".into(),
-            apis: serde_json::json!({"SYNO.FileStation.Thumb":{"path":"entry.cgi","minVersion":1,"maxVersion":2}}),
+            access_token: "test-session".into(),
+            refresh_token: String::new(),
+            secret: None,
+            si: None,
+            back_id: None,
+            uid: None,
+            username: None,
         };
-        let media = fetch(&s, "/photo/中文.jpg", false, false).await.unwrap();
+        let media = fetch(&s, "/vol1/1000/中文.jpg", false, true)
+            .await
+            .unwrap();
         assert!(media.data_url.starts_with("data:image/jpeg;base64,"));
         assert!(!media.original);
-        assert!(fetch(&s, "/photo/missing.jpg", false, false)
-            .await
-            .err()
-            .unwrap()
-            .contains("重新连接"));
-        assert!(fetch(&s, "/photo/huge.jpg", false, false)
-            .await
-            .err()
-            .unwrap()
-            .contains("过大"));
         let requests = worker.join().unwrap();
-        let target = requests[0]
-            .lines()
-            .next()
-            .unwrap()
-            .split_whitespace()
-            .nth(1)
-            .unwrap();
-        let fields: std::collections::HashMap<_, _> =
-            reqwest::Url::parse(&format!("http://test{target}"))
-                .unwrap()
-                .query_pairs()
-                .into_owned()
-                .collect();
-        assert_eq!(fields["path"], "\"/photo/中文.jpg\"");
-        assert_eq!(fields["size"], "medium");
-        assert_eq!(fields["_sid"], "test-session");
+        assert!(requests[0].contains("/ogh/ac/h/multiple-download"));
+        assert!(requests[0].contains("test-session"));
+        assert!(requests[1].contains("token=dl-token"));
+        assert!(requests[1].to_ascii_lowercase().contains("range: bytes=0-"));
     }
+
     #[test]
-    fn media_signature_rejects_html_svg_and_dsm_errors() {
+    fn media_signature_rejects_html_svg_and_errors() {
         for b in [
             b"<svg></svg>".as_slice(),
             b"<html>login</html>",

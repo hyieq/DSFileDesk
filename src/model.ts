@@ -42,15 +42,20 @@ export function size(bytes = 0): string {
 export function parent(path: string) {
   return path.split("/").slice(0, -1).join("/") || "/";
 }
+const nameCollator = new Intl.Collator("zh-CN", {
+  numeric: true,
+  sensitivity: "base",
+});
 export function sortedEntries(
   entries: Entry[],
   query: string,
   sort: string,
   ascending: boolean,
 ) {
+  const keyword = query.trim().toLocaleLowerCase();
   return entries
-    .filter((e) =>
-      e.name.toLocaleLowerCase().includes(query.toLocaleLowerCase()),
+    .filter(
+      (e) => !keyword || e.name.toLocaleLowerCase().includes(keyword),
     )
     .sort((a, b) => {
       if (a.isdir !== b.isdir) return a.isdir ? -1 : 1;
@@ -60,7 +65,7 @@ export function sortedEntries(
           : sort === "time"
             ? (a.additional?.time?.mtime || 0) -
               (b.additional?.time?.mtime || 0)
-            : a.name.localeCompare(b.name, "zh-CN", { numeric: true });
+            : nameCollator.compare(a.name, b.name);
       return n * (ascending ? 1 : -1);
     });
 }

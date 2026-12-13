@@ -6,7 +6,7 @@ import { Check, ChevronDown } from "lucide-react";
 export type ChoiceOption = {
   value: string;
   label: string;
-  hint: string;
+  hint?: string;
   icon: ReactNode;
 };
 export default function ChoiceMenu({
@@ -165,7 +165,7 @@ export default function ChoiceMenu({
                 <span className="thumbnail-option-icon">{option.icon}</span>
                 <span className="thumbnail-option-text">
                   <strong>{option.label}</strong>
-                  <small>{option.hint}</small>
+                  {option.hint && <small>{option.hint}</small>}
                 </span>
                 {option.value === value && (
                   <Check
