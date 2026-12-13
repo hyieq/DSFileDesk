@@ -16,6 +16,9 @@ import {
   type WebUser,
 } from "./webApi";
 import AccountPanel from "./AccountPanel";
+import Album from "./Album";
+import AlbumSettings from "./AlbumSettings";
+import type { AlbumItem } from "./albumApi";
 import {
   ArrowDownToLine,
   ArrowUpFromLine,
@@ -33,6 +36,8 @@ import {
   HardDrive,
   LayoutGrid,
   List,
+  ListChecks,
+  Images,
   LoaderCircle,
   MoreHorizontal,
   PanelRightClose,
@@ -51,6 +56,13 @@ import {
   LogOut,
   CheckCircle2,
   History,
+  ChevronLeft,
+  MoreVertical,
+  User,
+  Camera,
+  ClipboardPaste,
+  FolderInput,
+  Info,
 } from "lucide-react";
 import {
   Account,
@@ -62,19 +74,19 @@ import {
   sortedEntries,
 } from "./model";
 import { clearMediaCache, mediaKind } from "./media";
-import ImageViewer from "./ImageViewer";
 import ThemeControl from "./ThemeControl";
 import DirectoryTree from "./DirectoryTree";
 import ThumbnailMenu from "./ThumbnailMenu";
 import ChoiceMenu from "./ChoiceMenu";
 import useMarquee from "./useMarquee";
-import VideoViewer from "./VideoViewer";
+import MediaViewer, { fromEntry } from "./MediaViewer";
 import FileIcon from "./FileIcon";
 import FileEntry from "./FileEntry";
 import TrashPanel from "./TrashPanel";
 import AuditPanel from "./AuditPanel";
 
 import { restoreSession } from "./session";
+import useIsMobile from "./useIsMobile";
 
 const desktop = isTauri();
 
@@ -121,6 +133,18 @@ type Dialog = {
   value: string;
 };
 export default function App() {
+  const mobile = useIsMobile();
+  const [mobileTab, setMobileTab] = useState<
+    "files" | "album" | "star" | "transfer" | "me"
+  >("files");
+  /* 桌面端相册是盖在文件区上的覆盖层 */
+  const [albumOpen, setAlbumOpen] = useState(false);
+  const [albumSettings, setAlbumSettings] = useState(false);
+  const albumBack = useRef<(() => boolean) | null>(null);
+  const [sheet, setSheet] = useState<null | {
+    kind: "entry" | "page" | "create";
+  }>(null);
+  const [searchOpen, setSearchOpen] = useState(false);
   const [treeRevision, setTreeRevision] = useState(0);
   const [treeListing, setTreeListing] = useState<{
     id: string;
@@ -144,6 +168,8 @@ export default function App() {
   const [history, setHistory] = useState(["/"]);
   const [historyIndex, setHistoryIndex] = useState(0);
   const [selected, setSelected] = useState<string[]>([]);
+  /* 长按刚结束的保护窗口：抬起时的那次 click 不该落到多选条按钮上 */
+  const selectArmedAt = useRef(0);
   const [query, setQuery] = useState("");
   const [view, setView] = useState("grid");
   const [gridSize, setGridSize] = useState(
@@ -252,12 +278,12 @@ export default function App() {
         files: visible.filter((e) => mediaKind(e) === "image"),
       });
     else if (mediaKind(entry) === "video") setVideo(entry);
-    else if (previewable(entry.name))
-      window.open(
-        `/preview.html?path=${encodeURIComponent(entry.path)}`,
-        "_blank",
-      );
-    else setDialog({ type: "properties", item: entry, value: "" });
+    else if (previewable(entry.name)) {
+      const url = `/preview.html?path=${encodeURIComponent(entry.path)}`;
+      /* 手机上不开新标签：同页打开，返回键能回到列表 */
+      if (mobile) location.href = url + "&embed=1";
+      else window.open(url, "_blank");
+    } else setDialog({ type: "properties", item: entry, value: "" });
   }
   useEffect(() => {
     setPreview(null);
@@ -604,6 +630,15 @@ export default function App() {
     const files = await open({ multiple: true, directory });
     if (files && files.length) await uploadPaths(files);
   }
+  /* 手机拍照直传：capture 会让系统直接打开相机而不是相册 */
+  async function capturePhoto() {
+    if (!online) {
+      setToast("登录后即可上传");
+      return;
+    }
+    const files = await open({ multiple: false, capture: true });
+    if (files && files.length) await uploadPaths(files);
+  }
   async function downloadSelection() {
     if (!picked.length) return;
     if (!online) {
@@ -621,6 +656,30 @@ export default function App() {
         invoke("download", {
           id: active,
           paths: selected,
+          destination: name,
+          taskId,
+        }),
+      name,
+    );
+  }
+  /* 相册多选下载：路径由相册给，不经过文件列表的选中态 */
+  async function downloadPaths(paths: string[]) {
+    if (!paths.length) return;
+    if (!online) {
+      setToast("请先登录后下载");
+      return;
+    }
+    const name =
+      paths.length === 1
+        ? paths[0].split("/").pop() || "download"
+        : `FileDesk-相册-${paths.length}项.zip`;
+    await task(
+      name,
+      "download",
+      (taskId) =>
+        invoke("download", {
+          id: active,
+          paths,
           destination: name,
           taskId,
         }),
@@ -715,6 +774,29 @@ export default function App() {
       y: Math.min(event.clientY, window.innerHeight - 400),
     });
   }, []);
+  /* 触屏：单击打开，已在多选态时单击改为勾选/取消；长按进多选 */
+  const handleTap = useCallback((entry: Entry) => {
+    /* 长按抬起时那一次 click 会落到新出现的多选条上，短暂忽略 */
+    if (Date.now() < selectArmedAt.current) return;
+    if (!selectedRef.current.length) {
+      openRef.current(entry);
+      return;
+    }
+    setSelected((current) =>
+      current.includes(entry.path)
+        ? current.filter((item) => item !== entry.path)
+        : [...current, entry.path],
+    );
+  }, []);
+  /* 长按 = 选中这一项并进入多选；下载就在底部操作条上，比弹面板少一步 */
+  const handleLongPress = useCallback((entry: Entry) => {
+    selectArmedAt.current = Date.now() + 420;
+    setSheet(null);
+    setSelected((current) =>
+      current.includes(entry.path) ? current : [entry.path],
+    );
+    navigator.vibrate?.(15);
+  }, []);
   const handlePrepare = useCallback(
     (entry: Entry, event: React.PointerEvent) => {
       event.stopPropagation();
@@ -796,6 +878,118 @@ export default function App() {
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
   }, []);
+  /* Android 壳的返回键：浮层逐层关掉 → 浏览界面逐级返回到根 → 根目录交给原生提示退出 */
+  useEffect(() => {
+    const host = window as unknown as { __fdBack?: () => string };
+    host.__fdBack = () => {
+      if (context) {
+        setContext(null);
+        return "1";
+      }
+      if (sheet) {
+        setSheet(null);
+        return "1";
+      }
+      if (dialog) {
+        setDialog(null);
+        return "1";
+      }
+      if (accountOpen) {
+        setAccountOpen(false);
+        return "1";
+      }
+      if (trashOpen) {
+        setTrashOpen(false);
+        return "1";
+      }
+      if (auditOpen) {
+        setAuditOpen(false);
+        return "1";
+      }
+      if (transferOpen) {
+        setTransferOpen(false);
+        return "1";
+      }
+      if (
+        (window as unknown as { __fdMediaViewerBack?: () => boolean })
+          .__fdMediaViewerBack?.()
+      )
+        return "1";
+      if (preview) {
+        setPreview(null);
+        return "1";
+      }
+      if (video) {
+        setVideo(null);
+        return "1";
+      }
+      /* 相册自己的浮层：查看器、多选。
+         必须先判前台 —— 相册组件切换 Tab 后不卸载，它的浮层状态还留着，
+         不判断就会被一个用户看不见的相册把返回键吃掉。 */
+      if (mobile && mobileTab === "album" && albumBack.current && albumBack.current())
+        return "1";
+      if (!mobile && albumOpen && albumBack.current && albumBack.current())
+        return "1";
+      if (albumSettings) {
+        setAlbumSettings(false);
+        return "1";
+      }
+      if (albumOpen) {
+        setAlbumOpen(false);
+        return "1";
+      }
+      if (mobileTab === "album") {
+        setMobileTab("files");
+        return "1";
+      }
+      if (searchOpen) {
+        setSearchOpen(false);
+        return "1";
+      }
+      if (addressEdit) {
+        setAddressEdit(false);
+        return "1";
+      }
+      if (selected.length) {
+        setSelected([]);
+        return "1";
+      }
+      /* 文件浏览界面：返回 = 退到上一级目录 */
+      if (mobileTab === "files" && path !== "/") {
+        navigate(parent(path));
+        return "1";
+      }
+      /* 已经在上溯到顶：明确告诉原生"该提示退出了" */
+      if (mobileTab === "files") {
+        return "exit";
+      }
+      /* 其他 Tab（收藏/传输/我的）也在最外层：同样给 exit，
+         别返回 0 —— 那会让原生走 goBack()，单页应用里等于空转一页，
+         用户按返回键看起来像"刷新了一下"却没退出。 */
+      if (mobile) return "exit";
+      return "0";
+    };
+    return () => {
+      delete host.__fdBack;
+    };
+  }, [
+    context,
+    sheet,
+    dialog,
+    accountOpen,
+    trashOpen,
+    auditOpen,
+    transferOpen,
+    preview,
+    video,
+    searchOpen,
+    addressEdit,
+    selected,
+    mobileTab,
+    path,
+    albumOpen,
+    albumSettings,
+  ]);
   async function handleSession() {
     const items = await reloadAccounts();
     const auth = await invoke<{ user: WebUser | null; needsSetup: boolean }>(
@@ -906,8 +1100,858 @@ export default function App() {
       </button>
     </>
   );
+  const closeSheet = () => setSheet(null);
+  const canPaste = clipboard && clipboard.id === active && path !== "/";
+  const mobileTop = (
+    <div className="m-top">
+      <div className="m-head">
+        {selected.length > 0 ? (
+          <>
+            <button
+              className="m-icon"
+              aria-label="取消选择"
+              onClick={() => setSelected([])}
+            >
+              <X size={22} />
+            </button>
+            <div className="m-title">
+              <b>已选 {selected.length} 项</b>
+              <span>
+                {picked.filter((item) => item.isdir).length > 0
+                  ? `${picked.filter((item) => item.isdir).length} 个文件夹 · ${picked.filter((item) => !item.isdir).length} 个文件`
+                  : `${visible.length} 项可选`}
+              </span>
+            </div>
+            <button
+              className="m-textbtn"
+              onClick={() =>
+                setSelected(
+                  selected.length === visible.length
+                    ? []
+                    : visible.map((item) => item.path),
+                )
+              }
+            >
+              {selected.length === visible.length ? "取消全选" : "全选"}
+            </button>
+          </>
+        ) : (
+          <>
+            <button
+              className="m-icon"
+              aria-label={path === "/" ? "挂载目录" : "返回上级"}
+              onClick={() => {
+                if (path === "/") setMobileTab("star");
+                else navigate(parent(path));
+              }}
+            >
+              {path === "/" ? <HardDrive size={21} /> : <ChevronLeft size={24} />}
+            </button>
+            <div className="m-title">
+              <b>{currentName}</b>
+              <span>
+                {online
+                  ? `${visible.length} 项`
+                  : starting
+                    ? "正在登录…"
+                    : "未登录"}
+              </span>
+            </div>
+            <button
+              className="m-icon"
+              aria-label="全选当前目录"
+              title="全选"
+              disabled={!visible.length}
+              onClick={() => {
+                selectArmedAt.current = 0;
+                setSelected(visible.map((item) => item.path));
+              }}
+            >
+              <ListChecks size={20} />
+            </button>
+            <button
+              className="m-icon"
+              aria-label="搜索"
+              onClick={() => {
+                setSearchOpen((value) => !value);
+                if (searchOpen) setQuery("");
+              }}
+            >
+              <Search size={20} />
+            </button>
+            <button
+              className="m-icon"
+              aria-label="更多"
+              onClick={() => setSheet({ kind: "page" })}
+            >
+              <MoreVertical size={20} />
+            </button>
+          </>
+        )}
+      </div>
+      {searchOpen && (
+        <div className="m-search">
+          <Search size={15} />
+          <input
+            autoFocus
+            value={query}
+            placeholder={`搜索 ${currentName}`}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+          {query && (
+            <button aria-label="清除搜索" onClick={() => setQuery("")}>
+              <X size={15} />
+            </button>
+          )}
+        </div>
+      )}
+      <div className="m-chips">
+        <button
+          className={`m-chip ${path === "/" ? "on" : ""}`}
+          onClick={() => navigate("/")}
+        >
+          挂载目录
+        </button>
+        {path
+          .split("/")
+          .filter(Boolean)
+          .map((part, i, parts) => (
+            <button
+              key={i}
+              className={`m-chip ${i === parts.length - 1 ? "on" : ""}`}
+              onClick={() =>
+                navigate("/" + parts.slice(0, i + 1).join("/"))
+              }
+            >
+              {part}
+            </button>
+          ))}
+        {canPaste && (
+          <button className="m-paste" onClick={paste}>
+            <ClipboardPaste size={13} />
+            粘贴 {clipboard!.paths.length}
+          </button>
+        )}
+      </div>
+    </div>
+  );
+
+  const registerAlbumBack = useCallback(
+    (handler: (() => boolean) | null) => {
+      albumBack.current = handler;
+    },
+    [],
+  );
+  const albumView = (
+    <Album
+      admin={!!authUser?.admin}
+      active={mobile ? mobileTab === "album" : albumOpen}
+      onDownload={(paths) => void downloadPaths(paths)}
+      onOpenVideo={(item) =>
+        setVideo({
+          name: item.name,
+          path: item.path,
+          isdir: false,
+          additional: {
+            size: 0,
+            time: { mtime: item.takenAt },
+            type: item.name.split(".").pop() || "file",
+          },
+        })
+      }
+      onRegisterBack={registerAlbumBack}
+      onOpenSettings={() => setAlbumSettings(true)}
+    />
+  );
+
+  const mobileStarPage = (
+    <div className="m-page">
+      <div className="m-page-head">
+        <h2>收藏与位置</h2>
+      </div>
+      <div className="m-page-body">
+        <div className="m-group">快速访问</div>
+        {favorites
+          .filter((f) => f.id === active)
+          .map((f) => (
+            <button
+              key={f.path}
+              className="m-row"
+              onClick={() => {
+                navigate(f.path);
+                setMobileTab("files");
+              }}
+            >
+              <Star size={18} />
+              <span className="m-row-text">
+                <b>{f.path.split("/").pop() || "挂载目录"}</b>
+                <span>{f.path}</span>
+              </span>
+              <ChevronRight size={16} />
+            </button>
+          ))}
+        {!favorites.some((f) => f.id === active) && (
+          <p className="m-hint">
+            还没有收藏。进入某个目录后点右上角 ⋯ → 收藏目录，就会出现在这里。
+          </p>
+        )}
+        <div className="m-group">挂载目录</div>
+        {roots.map((r) => (
+          <button
+            key={r.path}
+            className="m-row"
+            onClick={() => {
+              navigate(r.path);
+              setMobileTab("files");
+            }}
+          >
+            <HardDrive size={18} />
+            <span className="m-row-text">
+              <b>{r.name}</b>
+              <span>{r.path}</span>
+            </span>
+            <ChevronRight size={16} />
+          </button>
+        ))}
+        {!roots.length && (
+          <p className="m-hint">
+            {online ? "未挂载目录" : "登录后这里会列出所有挂载目录"}
+          </p>
+        )}
+      </div>
+    </div>
+  );
+
+  const mobileTransferPage = (
+    <div className="m-page">
+      <div className="m-page-head">
+        <h2>传输</h2>
+      </div>
+      <div className="m-page-body">
+        {!transfers.length && <p className="m-hint">暂无传输任务。</p>}
+        {transfers.map((t) => (
+          <div className="m-job" key={t.id}>
+            <div className="m-job-head">
+              <b title={t.name}>{t.name}</b>
+              <span>
+                {t.status === "done"
+                  ? "已完成"
+                  : t.status === "error"
+                    ? "失败"
+                    : t.total
+                      ? `${Math.min(99, Math.round((t.done / t.total) * 100))}%`
+                      : "进行中"}
+              </span>
+              {t.status === "running" && (
+                <button
+                  className="m-icon"
+                  aria-label="取消传输"
+                  onClick={() =>
+                    void invoke("cancel_transfer", { taskId: t.id })
+                  }
+                >
+                  <X size={16} />
+                </button>
+              )}
+            </div>
+            {t.status === "running" && (
+              <div className="progress">
+                <i
+                  style={{
+                    width: t.total
+                      ? `${Math.min(99, (t.done / t.total) * 100)}%`
+                      : "20%",
+                  }}
+                />
+              </div>
+            )}
+            {t.status === "error" && (
+              <p className="m-hint" style={{ padding: "6px 0 0" }}>
+                {t.error}
+              </p>
+            )}
+          </div>
+        ))}
+        {transfers.some((t) => t.status !== "running") && (
+          <button
+            className="m-row"
+            style={{ justifyContent: "center" }}
+            onClick={() =>
+              setTransfers((list) =>
+                list.filter((x) => x.status === "running"),
+              )
+            }
+          >
+            清除已结束任务
+          </button>
+        )}
+      </div>
+    </div>
+  );
+
+  /* Android 壳注入的原生桥；纯浏览器里为 null，相关入口整块不渲染 */
+  const appBridge = useMemo(() => {
+    const bridge = (
+      window as unknown as {
+        FileDeskBridge?: {
+          checkUpdate?: () => void;
+          openSettings?: () => void;
+          getVersion?: () => string;
+          getServerUrl?: () => string;
+        };
+      }
+    ).FileDeskBridge;
+    return bridge || null;
+  }, []);
+  const appMeta = useMemo(() => {
+    if (!appBridge) {
+      return null;
+    }
+    let version = "";
+    let server = "";
+    try {
+      version = appBridge.getVersion?.() || "";
+    } catch {
+      version = "";
+    }
+    try {
+      server = appBridge.getServerUrl?.() || "";
+    } catch {
+      server = "";
+    }
+    return { version: version || "1.0.0", server };
+  }, [appBridge]);
+
+  const mobileMePage = (
+    <div className="m-page">
+      <div className="m-page-head">
+        <h2>我的</h2>
+      </div>
+      <div className="m-page-body">
+        <button
+          className="m-account-card"
+          onClick={() => editAccount(account || blankAccount)}
+        >
+          <span className="server-badge">
+            <Server size={22} />
+            <i />
+          </span>
+          <span className="m-row-text">
+            <b>{account?.name || authUser?.username || "未登录"}</b>
+            <span>
+              {account
+                ? `${account.username} · ${online ? "已连接" : "未连接"}`
+                : "点按登录"}
+            </span>
+          </span>
+          <ChevronRight size={16} />
+        </button>
+        <button
+          className="m-row"
+          disabled={!online}
+          onClick={() => setTrashOpen(true)}
+        >
+          <Trash2 size={18} />
+          <span className="m-row-text">
+            <b>回收站</b>
+            <span>删除的文件 30 天内可还原</span>
+          </span>
+          <ChevronRight size={16} />
+        </button>
+        {authUser?.admin && (
+          <button className="m-row" onClick={() => setAuditOpen(true)}>
+            <History size={18} />
+            <span className="m-row-text">
+              <b>审计日志</b>
+              <span>登录与文件操作记录</span>
+            </span>
+            <ChevronRight size={16} />
+          </button>
+        )}
+        {authUser?.admin && (
+          <button className="m-row" onClick={() => setAlbumSettings(true)}>
+            <Images size={18} />
+            <span className="m-row-text">
+              <b>相册设置</b>
+              <span>目录、扫描与缩略图预生成</span>
+            </span>
+            <ChevronRight size={16} />
+          </button>
+        )}
+        <div className="m-group">外观</div>
+        <div className="m-row">
+          <RefreshCw size={18} />
+          <span className="m-row-text">
+            <b>主题</b>
+            <span>跟随系统或手动切换</span>
+          </span>
+          <ThemeControl />
+        </div>
+        {appBridge && appMeta && (
+          <>
+            <div className="m-group">应用</div>
+            <button className="m-row" onClick={() => appBridge.checkUpdate?.()}>
+              <RefreshCw size={18} />
+              <span className="m-row-text">
+                <b>检查更新</b>
+                <span>安卓客户端 {appMeta.version}</span>
+              </span>
+              <ChevronRight size={16} />
+            </button>
+            <button className="m-row" onClick={() => appBridge.openSettings?.()}>
+              <Server size={18} />
+              <span className="m-row-text">
+                <b>服务器地址</b>
+                <span>{appMeta.server || location.host}</span>
+              </span>
+              <ChevronRight size={16} />
+            </button>
+          </>
+        )}
+        <div className="m-group">关于</div>
+        <div className="m-row">
+          <Info size={18} />
+          <span className="m-row-text">
+            <b>FileDesk</b>
+            <span>{online ? location.host : "未连接服务器"}</span>
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+
+  const mobileTabs = (
+    <div className="m-tabs">
+      <button
+        className={`m-tab ${mobileTab === "files" ? "on" : ""}`}
+        onClick={() => {
+          setMobileTab("files");
+          setSheet(null);
+        }}
+      >
+        <Folder size={20} />
+        <span>文件</span>
+      </button>
+      <button
+        className={`m-tab ${mobileTab === "album" ? "on" : ""}`}
+        onClick={() => {
+          setMobileTab("album");
+          setSheet(null);
+          setSelected([]);
+        }}
+      >
+        <Images size={20} />
+        <span>相册</span>
+      </button>
+      <button
+        className={`m-tab ${mobileTab === "star" ? "on" : ""}`}
+        onClick={() => {
+          setMobileTab("star");
+          setSheet(null);
+          setSelected([]);
+        }}
+      >
+        <Star size={20} />
+        <span>收藏</span>
+      </button>
+      <button
+        className={`m-tab ${mobileTab === "transfer" ? "on" : ""}`}
+        onClick={() => {
+          setMobileTab("transfer");
+          setSheet(null);
+          setSelected([]);
+        }}
+      >
+        <ArrowDownToLine size={20} />
+        <span>传输</span>
+        {running > 0 && <b>{running}</b>}
+      </button>
+      <button
+        className={`m-tab ${mobileTab === "me" ? "on" : ""}`}
+        onClick={() => {
+          setMobileTab("me");
+          setSheet(null);
+          setSelected([]);
+        }}
+      >
+        <User size={20} />
+        <span>我的</span>
+      </button>
+    </div>
+  );
+
+  /* 长按抬起的那一次点击不能触发操作条上的按钮，否则会误删/误下载 */
+  const guarded = (action: () => void) => () => {
+    if (Date.now() < selectArmedAt.current) return;
+    action();
+  };
+  const mobileSelectBar =
+    mobile && selected.length > 0 && !sheet ? (
+      <div className="m-selectbar">
+        <div className="m-selectbar-body">
+          <button onClick={guarded(() => void downloadSelection())}>
+            <Download size={19} />
+            下载
+          </button>
+          <button onClick={guarded(() => copySelection("copy"))}>
+            <Copy size={19} />
+            复制
+          </button>
+          <button onClick={guarded(() => copySelection("move"))}>
+            <Scissors size={19} />
+            移动
+          </button>
+          <button
+            disabled={picked.length !== 1}
+            onClick={guarded(() => {
+              if (picked[0]) setDialog({ type: "rename", value: picked[0].name });
+            })}
+          >
+            <Pencil size={19} />
+            重命名
+          </button>
+          <button onClick={guarded(() => setSheet({ kind: "entry" }))}>
+            <MoreHorizontal size={19} />
+            更多
+          </button>
+          <button
+            className="danger"
+            onClick={guarded(() => setDialog({ type: "delete", value: "" }))}
+          >
+            <Trash2 size={19} />
+            删除
+          </button>
+        </div>
+      </div>
+    ) : null;
+
+  const mobileFab =
+    mobile && mobileTab === "files" && !selected.length && !sheet && path !== "/" ? (
+      <button
+        className="m-fab"
+        aria-label="添加内容"
+        onClick={() => setSheet({ kind: "create" })}
+      >
+        <Plus size={24} />
+      </button>
+    ) : null;
+
+  const sheetView = (() => {
+    if (!sheet) return null;
+    if (sheet.kind === "create") {
+      return (
+        <>
+          <div className="m-sheet-head">
+            <span className="m-sheet-icon">
+              <Plus size={20} />
+            </span>
+            <span className="m-sheet-title">
+              <b>添加内容</b>
+              <span>{path === "/" ? "先进入一个文件夹" : `到 ${currentName}`}</span>
+            </span>
+          </div>
+          <div className="m-actions">
+            <button
+              disabled={path === "/"}
+              onClick={() => {
+                closeSheet();
+                void chooseUpload();
+              }}
+            >
+              <span className="m-act-icon">
+                <Upload size={19} />
+              </span>
+              上传文件
+            </button>
+            <button
+              disabled={path === "/"}
+              onClick={() => {
+                closeSheet();
+                void capturePhoto();
+              }}
+            >
+              <span className="m-act-icon">
+                <Camera size={19} />
+              </span>
+              拍照上传
+            </button>
+            <button
+              disabled={path === "/"}
+              onClick={() => {
+                closeSheet();
+                void chooseUpload(true);
+              }}
+            >
+              <span className="m-act-icon">
+                <FolderInput size={19} />
+              </span>
+              上传文件夹
+            </button>
+            <button
+              disabled={path === "/"}
+              onClick={() => {
+                closeSheet();
+                setDialog({ type: "mkdir", value: "新建文件夹" });
+              }}
+            >
+              <span className="m-act-icon">
+                <FolderPlus size={19} />
+              </span>
+              新建文件夹
+            </button>
+          </div>
+        </>
+      );
+    }
+    if (sheet.kind === "entry" && picked.length) {
+      const one = picked.length === 1 ? picked[0] : null;
+      return (
+        <>
+          <div className="m-sheet-head">
+            <span className="m-sheet-icon">
+              {one ? <FileIcon entry={one} /> : <Copy size={20} />}
+            </span>
+            <span className="m-sheet-title">
+              <b>{one ? one.name : `已选 ${picked.length} 项`}</b>
+              <span>
+                {one
+                  ? one.isdir
+                    ? "文件夹"
+                    : size(one.additional?.size)
+                  : "批量操作"}
+              </span>
+            </span>
+          </div>
+          <div className="m-actions">
+            <button
+              disabled={!one}
+              onClick={() => {
+                closeSheet();
+                if (one) openEntry(one);
+              }}
+            >
+              <span className="m-act-icon">
+                <FolderOpen size={19} />
+              </span>
+              打开
+            </button>
+            <button
+              onClick={() => {
+                closeSheet();
+                void downloadSelection();
+              }}
+            >
+              <span className="m-act-icon">
+                <Download size={19} />
+              </span>
+              下载
+            </button>
+            <button
+              onClick={() => {
+                closeSheet();
+                void share();
+              }}
+            >
+              <span className="m-act-icon">
+                <Link size={19} />
+              </span>
+              分享
+            </button>
+            <button
+              disabled={!one}
+              onClick={() => {
+                closeSheet();
+                if (one) setDialog({ type: "rename", value: one.name });
+              }}
+            >
+              <span className="m-act-icon">
+                <Pencil size={19} />
+              </span>
+              重命名
+            </button>
+            <button
+              onClick={() => {
+                closeSheet();
+                copySelection("copy");
+              }}
+            >
+              <span className="m-act-icon">
+                <Copy size={19} />
+              </span>
+              复制
+            </button>
+            <button
+              onClick={() => {
+                closeSheet();
+                copySelection("move");
+              }}
+            >
+              <span className="m-act-icon">
+                <Scissors size={19} />
+              </span>
+              剪切
+            </button>
+            <button
+              disabled={!one}
+              onClick={() => {
+                closeSheet();
+                if (one) setDialog({ type: "properties", item: one, value: "" });
+              }}
+            >
+              <span className="m-act-icon">
+                <Info size={19} />
+              </span>
+              属性
+            </button>
+            <button
+              className="danger"
+              onClick={() => {
+                closeSheet();
+                setDialog({ type: "delete", value: "" });
+              }}
+            >
+              <span className="m-act-icon">
+                <Trash2 size={19} />
+              </span>
+              删除
+            </button>
+          </div>
+        </>
+      );
+    }
+    return (
+      <>
+        <div className="m-sheet-head">
+          <span className="m-sheet-icon">
+            <MoreVertical size={20} />
+          </span>
+          <span className="m-sheet-title">
+            <b>{currentName}</b>
+            <span>{path}</span>
+          </span>
+        </div>
+        <div className="m-actions">
+          <button
+            disabled={path === "/"}
+            onClick={() => {
+              closeSheet();
+              setDialog({ type: "mkdir", value: "新建文件夹" });
+            }}
+          >
+            <span className="m-act-icon">
+              <FolderPlus size={19} />
+            </span>
+            新建文件夹
+          </button>
+          <button
+            disabled={!visible.length}
+            onClick={() => {
+              closeSheet();
+              setSelected(visible.map((e) => e.path));
+            }}
+          >
+            <span className="m-act-icon">
+              <CheckCircle2 size={19} />
+            </span>
+            全选
+          </button>
+          <button
+            onClick={() => {
+              closeSheet();
+              refreshMedia();
+            }}
+          >
+            <span className="m-act-icon">
+              <RefreshCw size={19} />
+            </span>
+            刷新
+          </button>
+          <button
+            disabled={!online}
+            onClick={() => {
+              closeSheet();
+              setFavorites((list) =>
+                favorite
+                  ? list.filter((x) => !(x.id === active && x.path === path))
+                  : [...list, { id: active, path }],
+              );
+            }}
+          >
+            <span className="m-act-icon">
+              <Star size={19} />
+            </span>
+            {favorite ? "取消收藏" : "收藏目录"}
+          </button>
+        </div>
+        <div className="m-sheet-label">排序</div>
+        <div className="m-sheet-row">
+          {(
+            [
+              ["name", "名称"],
+              ["time", "时间"],
+              ["size", "大小"],
+            ] as const
+          ).map(([value, label]) => (
+            <button
+              key={value}
+              className={sort === value ? "on" : ""}
+              onClick={() => setSort(value)}
+            >
+              {label}
+            </button>
+          ))}
+          <button onClick={() => setAsc(!asc)}>{asc ? "升序 ↑" : "降序 ↓"}</button>
+        </div>
+        <div className="m-sheet-label">视图</div>
+        <div className="m-sheet-row">
+          <button
+            className={view === "grid" ? "on" : ""}
+            onClick={() => setView("grid")}
+          >
+            <LayoutGrid size={15} />
+            网格
+          </button>
+          <button
+            className={view === "list" ? "on" : ""}
+            onClick={() => setView("list")}
+          >
+            <List size={15} />
+            列表
+          </button>
+        </div>
+      </>
+    );
+  })();
+
+  const mobileSheetLayer = sheet ? (
+    /* 用 pointerdown 而不是 click：长按抬手产生的那次 click 不会命中已打开的遮罩 */
+    <div
+      className="m-sheet-backdrop"
+      onPointerDown={(event) => {
+        if (event.target === event.currentTarget) closeSheet();
+      }}
+    >
+      <div
+        className="m-sheet"
+        role="dialog"
+        aria-modal="true"
+        onClick={(event) => event.stopPropagation()}
+      >
+        <div className="m-grab" />
+        {sheetView}
+        <button className="m-sheet-cancel" onClick={closeSheet}>
+          取消
+        </button>
+      </div>
+    </div>
+  ) : null;
+
   return (
-    <div className="app" onClick={() => context && setContext(null)}>
+    <div
+      className={`app${mobile ? " mobile" : ""}`}
+      data-tab={mobileTab}
+      onClick={() => context && setContext(null)}
+    >
       <aside className="sidebar">
         <div className="brand">
           <span className="brand-icon">
@@ -1003,6 +2047,14 @@ export default function App() {
           )}
           <div className="section-label">工具</div>
           <button
+            className={albumOpen ? "nav-item active" : "nav-item"}
+            disabled={!online}
+            onClick={() => setAlbumOpen(true)}
+          >
+            <Images size={17} />
+            相册
+          </button>
+          <button
             className="nav-item"
             disabled={!online}
             onClick={() => setTrashOpen(true)}
@@ -1023,6 +2075,7 @@ export default function App() {
         </nav>
       </aside>
       <main>
+        {mobile && mobileTop}
         <header>
           <div>
             <h1>
@@ -1285,7 +2338,7 @@ export default function App() {
           <section
             ref={marquee.ref}
             tabIndex={-1}
-            onPointerDown={marquee.onPointerDown}
+            onPointerDown={mobile ? undefined : marquee.onPointerDown}
             onClickCapture={(e) => {
               if (marquee.suppressClick.current) {
                 e.stopPropagation();
@@ -1295,6 +2348,7 @@ export default function App() {
             className={`file-area ${dragOver ? "drag-over" : ""}`}
             onContextMenu={(e) => {
               e.preventDefault();
+              if (mobile) return;
               setContext({
                 x: Math.min(e.clientX, window.innerWidth - 250),
                 y: Math.min(e.clientY, window.innerHeight - 400),
@@ -1331,7 +2385,7 @@ export default function App() {
                   entry={entry}
                   index={index}
                   grid={view === "grid"}
-                  thumb={view === "grid" && gridSize !== "small"}
+                  thumb={view === "grid" && (mobile || gridSize !== "small")}
                   thumbWidth={
                     gridSize === "huge" ? 560 : gridSize === "large" ? 420 : 360
                   }
@@ -1341,6 +2395,10 @@ export default function App() {
                   onSelect={handleSelect}
                   onMenu={handleMenu}
                   onPrepare={handlePrepare}
+                  touch={mobile}
+                  selecting={selected.length > 0}
+                  onTap={handleTap}
+                  onLongPress={handleLongPress}
                 />
               ))}
             </div>
@@ -1499,6 +2557,40 @@ export default function App() {
           </span>
         </footer>
       </main>
+      {/* 相册常驻挂载：切 Tab 只隐藏，不卸载，回来还在原来的位置 */}
+      {mobile && (
+        <div
+          className="album-page"
+          style={mobileTab === "album" ? undefined : { display: "none" }}
+        >
+          {albumView}
+        </div>
+      )}
+      {mobile && albumSettings && (
+        <div className="album-settings-page">
+          <AlbumSettings onClose={() => setAlbumSettings(false)} />
+        </div>
+      )}
+      {mobile && mobileTab === "star" && mobileStarPage}
+      {mobile && mobileTab === "transfer" && mobileTransferPage}
+      {mobile && mobileTab === "me" && mobileMePage}
+      {mobile &&
+        !(mobileTab === "files" && selected.length > 0) &&
+        mobileTabs}
+      {mobileTab === "files" && mobileFab}
+      {mobileTab === "files" && mobileSelectBar}
+      {mobile && mobileSheetLayer}
+      {!mobile && albumOpen && <div className="album-overlay">{albumView}</div>}
+      {!mobile && albumSettings && (
+        <div
+          className="album-settings-dialog"
+          onPointerDown={(event) => {
+            if (event.target === event.currentTarget) setAlbumSettings(false);
+          }}
+        >
+          <AlbumSettings onClose={() => setAlbumSettings(false)} />
+        </div>
+      )}
       {context && (
         <div
           className="context-menu"
@@ -1515,14 +2607,21 @@ export default function App() {
         </div>
       )}
       {video && (
-        <VideoViewer id={active} entry={video} onClose={() => setVideo(null)} />
+        <MediaViewer
+          id={active}
+          items={[fromEntry(video)]}
+          initialPath={video.path}
+          onClose={() => setVideo(null)}
+        />
       )}
       {preview && (
-        <ImageViewer
+        <MediaViewer
           id={preview.id}
-          files={preview.files}
+          items={preview.files.map(fromEntry)}
           initialPath={preview.path}
+          source="fs"
           onClose={() => setPreview(null)}
+          onDownload={(one) => void downloadPaths([one.path])}
         />
       )}
       {trashOpen && (

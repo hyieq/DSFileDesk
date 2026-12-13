@@ -150,6 +150,118 @@ docker run --rm -v /vol4/1000/docker/fnfiledesk:/app -w /app \
   node:20-alpine sh -c "npm install --prefix /app --registry=https://registry.npmmirror.com sharp @ffmpeg-installer/ffmpeg"
 ```
 
+## 相册
+
+时间轴相册：管理员指定若干目录，服务端递归扫描并按**拍摄时间**建立索引，前端按天分组展示。
+
+配置入口：「我的 → 相册设置」（管理员）。填挂载点内的绝对路径（如 `/vol1/1000/照片`），保存后点「开始扫描」。
+
+### 拍摄时间怎么来
+
+优先级从高到低，每条记录都带 `source` 字段说明来源：
+
+1. EXIF `DateTimeOriginal`（有 `OffsetTimeOriginal` 时按它换算时区，没有就按服务器时区）
+2. EXIF `CreateDate` / 视频 `creation time`
+3. 文件名里的日期：`IMG_20240101_120000`、`2024-01-01 12.00.00`、微信 `mmexport<13 位毫秒>`
+4. 文件修改时间
+
+解析用 `exifr`（纯 JS，无原生依赖）。装不上时自动退到第 3、4 级，设置页会给出提示。
+
+### 三块数据
+
+| 位置 | 内容 | 说明 |
+|---|---|---|
+| `data/album/config.json` | 目录列表、开关、容量上限 | 管理员可改 |
+| `data/album/index.json` | 索引（路径、拍摄时间、宽高、时长） | 3 万条约 5MB，扫描后整体原子替换 |
+| `data/album/{thumb,preview}` | 400px 缩略图 + 2K 预览 | **不走** `data/thumbs` 的 512MB LRU |
+
+索引全量放内存（`Map` + 按时间倒序的数组），时间轴分页用「拍摄时间|路径」游标，
+同秒多张不会丢。扫描是增量的：大小和修改时间没变的文件直接复用旧记录，不重读 EXIF。
+
+游标定位用二分查找（不是 `findIndex`），`kind` 过滤后的派生视图和月份聚合都带缓存，
+索引重排时一起作废。3 万张实测：索引 4MB、启动加载约 40ms、单页分页 0.26ms、堆增约 10MB
+（`node scripts/bench-album.mjs 30000`）。
+
+### 时间轴：年月跳转与窗口化
+
+- **年月跳转**：点相册标题打开月份面板（按年分组、带每月张数），选某月直接从那个月开头加载。
+  跳转后**不会**自动往上补 —— 用户就是要停在那儿。
+- **窗口化**：已加载条目上限 4000（`Album.tsx` 的 `MAX_ITEMS`）。往下翻超限时丢掉最早的整组，
+  往上滚到头时用 `after` 游标反向补齐，所以 3 万张也不会把手机 WebView 的 DOM 撑爆。
+- **位置补偿**：增删分组前后锚定视口顶部那张图（`data-path`），按它的位移补 `scrollTop`。
+  **不要用 `scrollHeight` 差值** —— 往下追加内容时 scrollTop 本来就不该动，
+  只有上方被裁掉才要补，混在一起算会让画面瞬移。
+- **切 Tab 不丢位置**：相册组件常驻挂载，切走只 `display:none`，回来恢复滚动位置；
+  首次真正显示时才拉数据（`active` prop）。
+
+三个必须知道的坑：
+
+1. 相册页 `.album-page` 是 `position: fixed` + `z-index`，**自带层叠上下文**。
+   里面的 `fixed` 浮层永远压不过底部 Tab（`z-index: 40`）。所以：
+   年月面板用 `createPortal` 挂到 `body`；多选操作条改成 `position: absolute` 贴在相册页内。
+   （早期版本的操作条就是被 Tab 盖住的，截图里只能隐约看到。）
+2. 缩略图请求失败（RAW / HEIC 这类 sharp 解不了的格式、缺 ffmpeg 的视频）会 501，
+   磁贴要有 `onError` 占位，否则是破图。
+3. 长按手势、抬手保护窗口的规则与文件列表一致（见「移动端」小节）。
+
+### 扫描的两种失败模式（都在 `album.scan()` 里处理）
+
+- **卷没挂上**：某个 root 这次不可访问时，记为 `skipped`，**它下面的索引一条都不删**。
+  否则容器重启时卷还没就绪，一次扫描就会把 3 万条记录连同拍摄时间全部清空。
+- **格式解不了**：`render()` 拿不回来的文件记进失败表（键含 size+mtime，文件变了自动重试），
+  预生成不再反复重试同一个坏文件，`photo()` 也直接回空，避免前端每滚一格就解码一次。
+  `status().unsupported` 会暴露数量和样本，设置页据此提示。清缓存时失败表一起清空。
+
+### 自动增量扫描
+
+默认每 24 小时一次（`autoScanHours`，设置页可选 只手动 / 6h / 12h / 每天 / 3 天）。
+启动后等 90 秒再跑第一次 —— 容器刚起来时卷可能还没挂好，等一等能少扫一次空。
+扫完如果预生成没在跑，会自动接着补齐新照片的缩略图。
+
+手动点「开始扫描」也会在扫描结束后自动接预生成：点扫描的人通常就是刚丢进一批新照片。
+
+### 预生成
+
+`album.generate()` 按时间倒序逐张生成（最近拍的先做），走 `thumbs.mjs` 的全局并发闸门，
+和按需缩略图共享 CPU 预算。缓存超过 `maxBytes`（默认 30GB）自动停下，设置页会提示。
+
+容量参考：缩略图约 25KB/张，2K 预览约 200~400KB/张，1 万张合计约 3GB。
+
+### 取图快路径
+
+`photo()` 优先用索引里已记录的 `size + mtime` 直接算缓存 key（`thumbs.lookup()`，只查文件不 stat），
+命中就返回，命中不了才走完整渲染。滚动时这个接口最密集，省掉一次 `stat` 实测 0.4ms/次。
+索引里的 size/mtime 和实际文件不一致时最多脏一次，下次扫描就修正。
+
+### 接口
+
+| 方法 | 路由 | 说明 |
+|---|---|---|
+| GET | `/api/album/status` | 索引量、扫描与预生成进度、缓存占用 |
+| GET | `/api/album/timeline` | `before` / `after` / `at=YYYY-MM` + `limit`，返回按天分组 |
+| GET | `/api/album/months` | 按月聚合计数，供年月跳转 |
+| GET | `/api/album/photo` | `path` + `w`，缩略图或 2K 预览直出 |
+| GET / POST | `/api/album/config` | 管理员读写配置 |
+| POST | `/api/album/scan` | 触发增量扫描（后台跑，接口立即返回） |
+| POST | `/api/album/generate` / `/pause` | 预生成与暂停 |
+| POST | `/api/album/cache/clear` | 清空缓存 |
+
+### 验收脚本（本地）
+
+```bash
+npm run test:album                    # 时间轴 18 项 + 扫描健壮性 18 项
+npm run bench:album                   # 3 万条索引压测
+npm run test:gestures                 # 手势数学 20 项（纯函数，无需服务）
+node scripts/verify-album-window.mjs  # 窗口化、位置补偿、年月跳转、Tab 往返、层级、兜底
+node scripts/verify-media-viewer.mjs  # 全屏查看器：沉浸态、点击显隐、双指缩放、翻页、原图
+node scripts/verify-back.mjs          # 相册内返回键层级
+node scripts/verify-back-tab.mjs      # 相册在后台不吞返回键
+node scripts/verify-picker.mjs        # 相册目录选择器
+```
+
+CDP 系列需要一个装满照片的本地实例（`FN_MOUNT=... FN_DATA=... PORT=1461 node server/standalone.mjs`）
+和开着 `--remote-debugging-port=9340` 的浏览器。
+
 ## 本地开发
 
 只需要 Node.js 20+：
@@ -189,6 +301,136 @@ FN_MOUNT=.dev-mnt FN_DATA=.dev-data PORT=4399 npm start
 - 预览：图片直出原图，视频走 Range 支持拖动进度
 - 快捷键：Ctrl+A/C/X/V、F2、Delete、F5、Alt+↑、Ctrl+L、右键菜单、拖框多选
 
+## 移动端
+
+同一套前端，不分叉：`useIsMobile()`（`matchMedia("(max-width: 760px)")`）命中后切到竖屏外壳，
+`src/mobile.css` 的规则全部挂在 `.app.mobile` 下，桌面端零影响。
+
+- 单列布局 + 底部 Tab（文件 / 收藏 / 传输 / 我的），侧栏收起成「收藏与位置」页
+- 10 个工具栏按钮收进悬浮按钮 + 底部动作面板（bottom sheet）
+- 5 列表格改成两行式单列（文件名 + 大小·时间副行），网格改三列方形磁贴
+- 触屏语义：长按 450ms 进多选，多选态单击切换勾选，单击打开；图片查看器支持左右滑动翻页
+- 适配 `env(safe-area-inset-*)`、`100dvh`，用 `@media (hover: none)` 清掉残余 hover
+
+**长按的两条硬约束**（改这里之前务必看）：
+
+1. 计时器必须容忍手指抖动。手指按下必然有 1~2px 位移，容差给到 14px 才取消，
+   否则 `pointermove` 会把计时器清掉，长按永远等不到 450ms。
+2. 手势走 touch 通道（`touchstart/touchmove/touchend`），pointer 只处理鼠标和触控笔。
+   WebView 长按会弹文本选择、打断 pointer 序列，pointer 单通道在真机上不可靠。
+
+长按触发后会立刻出现底部操作条，手指抬起产生的那次 click 会落在新元素上。
+`selectArmedAt` 是为此设的 420ms 保护窗口：窗口内的 click 一律忽略，避免刚选中就被取消或误触按钮。
+面板遮罩同理，用 `pointerdown` 关闭而不是 `click`。
+
+**滚动只有一个容器**：`.file-area`。它的高度由 `.app.mobile main` → `.content-wrap` → `.file-area`
+这条链上的 `flex: 1` + `min-height: 0` 锁死，少任何一层 `min-height: 0`，元素都会被内容撑高，
+滚动条永远不触发（症状就是「页面拖不动」）。底部固定 Tab 栏占 54px，所以 `.file-area`
+要留 `padding-bottom: calc(62px + env(safe-area-inset-bottom))`，否则最后一行被压在 Tab 下面点不到。
+
+### 全屏查看器（照片 + 视频）
+
+`src/MediaViewer.tsx`，照片和视频共用一套，因为原生相册里它们本来就在同一条时间轴上。
+
+交互约定：
+
+- **打开即沉浸**：连系统状态栏和导航栏一起隐藏，画面上没有任何文字 UI
+- **点一下才出现 UI**：顶栏（关闭 / 文件名 / 拍摄时间 / 下载）和底栏（查看原图 / 旋转）淡入，再点收起
+- **双指缩放跟手**：以两指中点为锚，缩放和平移同时跟随；松手低于 1.08 倍自动归位
+- **1 倍时单指拖动换张，放大后单指拖动平移**；拖动跟手位移，松手按「距离 + 速度」决定翻页或回弹
+- **照片默认 2K 预览**，点「查看原图」才拉 `/api/fs/raw`；原图加载失败会静默退回预览
+- **视频点开即播**，进度条 / 播放键随点击出现
+
+三个实现上必须知道的点：
+
+1. **手势数学单独放在 `src/photoGestures.ts`**，纯函数，有 20 条单测
+   （`node --experimental-strip-types scripts/test-photo-gestures.mjs`）。
+   `zoomAt` 的锚点公式、`clampPan` 的旋转取宽高互换，都不适合写在组件里边试边调。
+2. **顶栏底栏始终挂载，靠 CSS 淡入淡出**。条件渲染会让每次点击都重建节点，动画和焦点都丢。
+   但要注意 `.mv-head` / `.mv-foot` 共用定位样式，必须显式写 `top: auto` / `bottom: auto` ——
+   否则绝对定位元素被 top/bottom 同时夹住，高度会被锁成剩余空间（实测 37px，38px 的按钮直接被裁出屏幕）。
+3. **查看器是 portal 到 body 的**，但手势结束后浏览器补发的 click 的 target 可能仍指向底下的相册图块，
+   图块的 onClick 会把查看器关掉（症状是「点一下照片就没了」）。
+   所以 `.mv` 上加了 `onClickCapture` 截断 click 冒泡（顶栏/底栏/翻页按钮除外）。
+
+### 真全屏为什么要改 APK
+
+网页里的 Fullscreen API 在 Android WebView 中**不会隐藏系统状态栏和导航栏**，
+只有原生的 `setSystemUiVisibility` + `SYSTEM_UI_FLAG_IMMERSIVE_STICKY` 能做到。
+所以 `src/fullscreen.ts` 做了一层桥：
+
+- 原生壳里调 `FileDeskBridge.setImmersive(true/false)`
+- 纯浏览器里退化为 Fullscreen API
+- **引用计数**：照片和视频查看器可能同时要求全屏，谁先退出不能把另一个的也撤掉
+
+原生侧（`MainActivity.applyImmersive`）进入前保存 `getSystemUiVisibility()`，退出时原样还原；
+`applyBarColors` 在沉浸期间直接返回，避免页面同步状态栏颜色时把全屏顶掉。
+
+## Android 客户端
+
+`android/` 是一个零第三方依赖的 WebView 壳。它不打包前端资源，始终加载你配置的服务器地址，
+所以后端更新后 App 不必重新发版。
+
+### 构建
+
+前置只有 JDK 17 与 Android SDK（`platforms;android-34`、`build-tools;34.0.0`），不需要 Gradle：
+
+```bash
+export ANDROID_HOME=/path/to/android-sdk
+export JAVA_HOME=/path/to/jdk-17
+node android/make-icons.mjs          # 只有改了 icon.svg 才需要
+node android/build.mjs               # 产出 android/release/FnFileDesk-<版本>.apk
+node android/build.mjs --publish     # 顺带推到 OSS 并刷新版本清单
+```
+
+版本号要改**两处**，构建脚本会校验一致，不一致直接报错停下：
+
+1. `android/version.json` 的 `versionCode`（必须递增）与 `versionName`
+2. `android/app/src/main/java/org/hyieq/fnfiledesk/AppInfo.java` 的 `VERSION_NAME`
+
+`notes` 会原样显示在更新弹窗里，所以写用户能看懂的人话，别写 commit message。
+
+构建链路是 `aapt2 compile` → `aapt2 link` → `javac` → `d8` → 写入 `classes.dex` → `zipalign` → `apksigner`，
+脚本会额外校验 `resources.arsc` 仍是未压缩存储（API 30+ 安装时会检查这一条）。
+
+签名库在 `android/keystore/fnfiledesk.jks`，口令取 `FD_KEYSTORE_PASS`，默认值写在 `build.mjs` 里。
+**这个文件必须跟着仓库活着**：签名一换就无法覆盖安装，只能让用户卸载重装。
+
+### 壳补了哪些WebView 做不到的事
+
+- 服务器地址可配（默认 `https://lanqiao.hyieq.org:8092/`），入口在「我的 → 服务器地址」；连不上时的错误页也能直接改
+- `window.FileDeskBridge`：`download(pathsJson, name)` 交给系统 `DownloadManager`（带 Cookie、有通知、可续传），
+  另有 `checkUpdate()`、`getVersion()`、`openSettings()`、`setStatusBar(color, dark)`
+- 返回键先问页面（`window.__fdBack()`）：关掉浮层 → 退到上一级目录；页面回 `exit` 表示已经到根目录，
+  此时原生提示「已到根目录，再按一次退出」
+- 状态栏与导航栏颜色跟随页面主题：页面把背景色和 `data-theme` 同步给原生
+- 显式 `setUseWideViewPort(true)`：不打开时部分 WebView 会按宽视口（≈980px）排版，
+  760px 断点失效、整站退回桌面版，手机上表现为「列表拖不动」；UA 里的 `FileDeskApp` 作为兜底也会强制走移动端
+- 拍照上传：`<input capture>` 触发时把相机挂进文件选择器，写入走自实现的 `FileDeskProvider`
+  （一个极简 ContentProvider，因此整个壳不需要 AndroidX）
+- UA 带 `FileDeskApp/1.0.0 (Android)`，Web 侧据此把无法内嵌预览的 PDF 换成下载按钮
+- **不做 SSL 容错**：证书校验失败直接拦掉，不给「继续访问」的口子
+
+### 应用内更新
+
+版本清单与安装包都在 OSS：
+
+- `oss://cactusbox-games/demo/FnFileDesk/version.json`
+- `oss://cactusbox-games/demo/FnFileDesk/FnFileDesk-<版本>.apk.bin`
+
+启动后静默检查一次，也可以在「我的 → 检查更新」手动触发。只有 `versionCode` 大于当前安装包才提示，
+下载完先校验 sha256 再交给系统安装器（Android 8.0+ 需要先允许「安装未知应用」）。
+
+两个已经踩过的坑：
+
+- **安装包在 OSS 上必须是 `.apk.bin` 后缀**。阿里云会拦掉 `.apk` 的公网直链
+  （`ApkDownloadForbidden`，要求走 CNAME），改后缀就能正常下载；客户端下载完按 `.apk` 落盘，
+  完整性由 sha256 兜住。`publish.mjs` 发布后会实测一次能否公读。
+- **`version.json` 必须 `Cache-Control: no-cache`**，否则客户端长期读到旧版本号，表现为「怎么点都是最新版」。
+
+手机想直接装，也可以打开 `https://lanqiao.hyieq.org:8092/FnFileDesk-1.0.0.apk`
+（NAS 静态目录里放了同一份，sha256 与 OSS 上的一致）。
+
 ## 安全
 
 已做的加固：
@@ -215,10 +457,20 @@ FN_MOUNT=.dev-mnt FN_DATA=.dev-data PORT=4399 npm start
 ## 代码结构
 
 - `server/api.mjs`：账号体系（scrypt + HMAC Cookie）、路径解析、目录读写、回收站、上传下载、流式 ZIP、Range。
+- `server/album.mjs`：相册索引、拍摄时间解析、扫描与预生成队列。
+- `server/thumbs.mjs`：缩略图渲染（`render()` 可指定输出目录，按需缓存与相册预生成共用）。
 - `server/security.mjs`：安全响应头、审计日志、登录限速、客户端识别、启动降权。
 - `server/standalone.mjs`：静态文件 + `/api` 的独立 HTTP 服务，容器入口。
 - `server/vite-plugin.mjs`：开发模式下把 `/api` 挂进 Vite 中间件。
-- `src/App.tsx`：主界面与交互。
+- `src/App.tsx`：主界面与交互（含移动端外壳与底部 Tab）。
 - `src/AccountPanel.tsx`：登录、创建管理员、改密、用户管理。
 - `src/webApi.ts`：前端调用层，封装 `/api` 请求与浏览器上传下载。
+- `src/useIsMobile.ts`：移动端断点（760px），单一来源。
+- `src/mobile.css`：移动端全部样式，规则只在 `.app.mobile` 下生效。
+- `src/FileEntry.tsx`：文件行/磁贴，含长按多选与两行式副行。
+- `src/ImageViewer.tsx`：图片查看器，含缩放与左右滑动翻页。
+- `src/Album.tsx`：时间轴相册（按天分组、游标分页、长按多选）。
+- `src/AlbumSettings.tsx`：相册设置（目录、扫描、预生成进度）。
+- `src/albumApi.ts` / `src/album.css`：相册接口封装与样式。
+- `android/`：Android WebView 壳（`build.mjs` 免 Gradle 构建，`publish.mjs` 发版到 OSS）。
 - `src-tauri/`：早期桌面版遗留代码，Web 版不需要。

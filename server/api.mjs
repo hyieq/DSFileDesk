@@ -13,6 +13,7 @@ import path from "node:path";
 import zlib from "node:zlib";
 import crypto from "node:crypto";
 import { thumbnail, tools as thumbTools } from "./thumbs.mjs";
+import * as album from "./album.mjs";
 import {
   applySecurityHeaders,
   audit,
@@ -673,7 +674,7 @@ function writeU32(value) {
   return buffer;
 }
 
-async function sendZip(res, paths) {
+async function sendZip(res, paths, downloadName = "") {
   const files = [];
   for (const item of paths) {
     const abs = resolvePath(item);
@@ -690,10 +691,11 @@ async function sendZip(res, paths) {
   const { time, day } = dosTime(stamp);
   const central = [];
   let offset = 0;
+  const zipName = downloadName || `filedesk-${stamp.toISOString().slice(0, 10)}.zip`;
 
   res.writeHead(200, {
     "Content-Type": "application/zip",
-    "Content-Disposition": `attachment; filename="${encodeURIComponent(`filedesk-${stamp.toISOString().slice(0, 10)}.zip`)}"; filename*=UTF-8''${encodeURIComponent(`filedesk-${stamp.toISOString().slice(0, 10)}.zip`)}`,
+    "Content-Disposition": `attachment; filename="${encodeURIComponent(zipName)}"; filename*=UTF-8''${encodeURIComponent(zipName)}`,
     "Cache-Control": "no-store",
   });
 
@@ -1225,10 +1227,29 @@ export async function handle(req, res) {
       return json(res, 200, { ok: true, result });
     }
 
-    if (route === "/api/fs/download" && method === "POST") {
+    /*
+     * 下载同时支持 POST 与 GET：
+     * 浏览器里用 POST + JSON（可以带很长的路径列表）；
+     * Android 系统下载管理器只会发 GET，也不能带 body，所以额外接受
+     * ?paths=<JSON>&name=<文件名>，配合 Cookie 头使用。
+     */
+    if (route === "/api/fs/download" && (method === "POST" || method === "GET")) {
       user = requireUser(req);
-      const body = await readJson(req);
-      const items = (body.paths || []).filter(Boolean);
+      let items = [];
+      let downloadName = "";
+      if (method === "POST") {
+        const body = await readJson(req);
+        items = (body.paths || []).filter(Boolean);
+        downloadName = String(body.name || "");
+      } else {
+        try {
+          const parsed = JSON.parse(url.searchParams.get("paths") || "[]");
+          items = Array.isArray(parsed) ? parsed.filter(Boolean) : [];
+        } catch {
+          throw new Error("路径参数格式错误");
+        }
+        downloadName = url.searchParams.get("name") || "";
+      }
       if (!items.length) throw new Error("没有选中项目");
       context = { action: "fs:download", count: items.length };
       if (items.length === 1) {
@@ -1240,7 +1261,7 @@ export async function handle(req, res) {
         }
       }
       log("fs:download", { result: "ok", zip: true });
-      return sendZip(res, items);
+      return sendZip(res, items, downloadName);
     }
 
     /* 内联预览：只放行 PDF，用浏览器自带的阅读器渲染 */
@@ -1339,6 +1360,126 @@ export async function handle(req, res) {
       return json(res, 200, { ok: true, result: removed });
     }
 
+    /* ---- 相册 ---- */
+
+    if (route === "/api/album/status" && method === "GET") {
+      requireUser(req);
+      return json(res, 200, { ok: true, result: album.status() });
+    }
+
+    if (route === "/api/album/timeline" && method === "GET") {
+      requireUser(req);
+      const status = album.status();
+      if (!status.enabled)
+        return json(res, 200, {
+          ok: true,
+          result: { groups: [], nextBefore: "", nextAfter: "", total: 0 },
+        });
+      return json(res, 200, {
+        ok: true,
+        result: album.timeline({
+          before: url.searchParams.get("before") || "",
+          after: url.searchParams.get("after") || "",
+          at: url.searchParams.get("at") || "",
+          limit: url.searchParams.get("limit") || 300,
+          kind: url.searchParams.get("kind") || "",
+        }),
+      });
+    }
+
+    if (route === "/api/album/months" && method === "GET") {
+      requireUser(req);
+      const status = album.status();
+      return json(res, 200, {
+        ok: true,
+        result: status.enabled ? album.months() : [],
+      });
+    }
+
+    /* 目录选择器：只给管理员，返回服务端视角的路径，避免用户照抄宿主机路径 */
+    if (route === "/api/album/browse" && method === "GET") {
+      requireAdmin(req);
+      const target = url.searchParams.get("path") || "/";
+      try {
+        return json(res, 200, { ok: true, result: await album.browse(target) });
+      } catch (error) {
+        return json(res, 400, {
+          ok: false,
+          error: String(error?.message || error).slice(0, 200),
+        });
+      }
+    }
+
+    if (route === "/api/album/photo" && (method === "GET" || method === "HEAD")) {
+      requireUser(req);
+      const target = url.searchParams.get("path") || "";
+      const width = Number(url.searchParams.get("w")) || 0;
+      let made = null;
+      try {
+        made = await album.photo(target, width);
+      } catch (error) {
+        console.warn(
+          `[album] 取图失败 ${target}: ${String(error?.message || error).slice(0, 200)}`,
+        );
+      }
+      if (!made) return json(res, 501, { ok: false, error: "预览图不可用" });
+      return sendFile(req, res, made.file, {
+        type: made.type,
+        immutable: true,
+      });
+    }
+
+    if (route === "/api/album/config" && method === "GET") {
+      requireAdmin(req);
+      return json(res, 200, { ok: true, result: album.getConfig() });
+    }
+
+    if (route === "/api/album/config" && method === "POST") {
+      user = requireAdmin(req);
+      const body = await readJson(req);
+      context = { action: "album:config" };
+      const result = await album.setConfig(body);
+      log("album:config", {
+        result: "ok",
+        roots: result.roots.length,
+        enabled: result.enabled,
+      });
+      return json(res, 200, { ok: true, result });
+    }
+
+    if (route === "/api/album/scan" && method === "POST") {
+      user = requireAdmin(req);
+      context = { action: "album:scan" };
+      const result = album.startScan();
+      log("album:scan", { result: "started" });
+      return json(res, 200, { ok: true, result });
+    }
+
+    if (route === "/api/album/generate" && method === "POST") {
+      user = requireAdmin(req);
+      context = { action: "album:generate" };
+      const result = album.generate();
+      log("album:generate", { result: "started", total: result.total });
+      return json(res, 200, { ok: true, result });
+    }
+
+    if (route === "/api/album/pause" && method === "POST") {
+      user = requireAdmin(req);
+      const body = await readJson(req);
+      context = { action: "album:pause" };
+      const result = album.pauseGenerate(body.paused !== false);
+      log("album:pause", { result: result.paused ? "paused" : "resumed" });
+      return json(res, 200, { ok: true, result });
+    }
+
+    if (route === "/api/album/cache/clear" && method === "POST") {
+      user = requireAdmin(req);
+      context = { action: "album:cache-clear" };
+      await album.clearCache();
+      log("album:cache-clear", { result: "ok" });
+      return json(res, 200, { ok: true, result: album.status() });
+    }
+
     /* ---- 兼容旧的 invoke 协议 ---- */
 
     if (route === "/api/invoke" && method === "POST") {
@@ -1404,3 +1545,6 @@ export const config = {
   thumbTools,
 };
 export { listDir, sweepTrash };
+
+/* 相册索引在进程启动时载入：MOUNT / DATA_DIR 就绪后即可 */
+album.init({ mount: MOUNT, dataDir: DATA_DIR, skipNames: SKIP_NAMES });

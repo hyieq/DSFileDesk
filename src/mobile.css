@@ -1,0 +1,995 @@
+/* ==========================================================================
+   移动端（竖屏）外壳
+   只在 JS 判定为移动端时渲染 .m-* 节点，桌面端完全看不到这些样式。
+   断点与 src/useIsMobile.ts 保持一致：760px。
+   ========================================================================== */
+
+/* 桌面端不渲染这一行（FileEntry 会一直输出，用 display 控制） */
+.file-sub {
+  display: none;
+}
+
+.m-top {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  background: var(--glass);
+  backdrop-filter: blur(22px) saturate(140%);
+  -webkit-backdrop-filter: blur(22px) saturate(140%);
+  border-bottom: 1px solid var(--border);
+  padding-top: env(safe-area-inset-top);
+  flex-shrink: 0;
+}
+.m-head {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 50px;
+  padding: 0 6px;
+}
+.m-icon {
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text);
+  flex-shrink: 0;
+  background: none;
+  padding: 0;
+}
+.m-icon:active {
+  background: var(--surface-subtle);
+}
+.m-title {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 0 2px;
+}
+.m-title b {
+  font-size: 16px;
+  font-weight: 500;
+  letter-spacing: -0.2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.m-title span {
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.m-title span i {
+  font-style: normal;
+  color: var(--accent);
+}
+
+.m-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 12px 8px;
+  padding: 0 10px;
+  height: 38px;
+  border-radius: 10px;
+  background: var(--surface-subtle);
+  color: var(--muted);
+}
+.m-search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: none;
+  outline: none;
+  font-size: 16px;
+  color: var(--text);
+  padding: 0;
+}
+.m-search button {
+  padding: 4px;
+  color: var(--muted);
+}
+
+.m-chips {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 12px 9px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+.m-chips::-webkit-scrollbar {
+  display: none;
+}
+.m-chip {
+  flex-shrink: 0;
+  max-width: 40vw;
+  font-size: 12px;
+  padding: 5px 9px;
+  border-radius: 8px;
+  background: var(--surface-subtle);
+  color: var(--secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.m-chip.on {
+  background: var(--selection);
+  color: var(--accent);
+}
+.m-chips .m-paste {
+  flex-shrink: 0;
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: var(--accent);
+  color: var(--accent-text);
+}
+
+/* ---------------------------------------------------------------- 底部导航 */
+.m-tabs {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 40;
+  display: flex;
+  height: calc(54px + env(safe-area-inset-bottom));
+  padding-bottom: env(safe-area-inset-bottom);
+  background: var(--glass);
+  backdrop-filter: blur(26px) saturate(150%);
+  -webkit-backdrop-filter: blur(26px) saturate(150%);
+  border-top: 1px solid var(--border);
+}
+.m-tab {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  font-size: 11px;
+  color: var(--muted);
+  position: relative;
+  background: none;
+  border-radius: 0;
+  padding: 0;
+}
+.m-tab.on {
+  color: var(--accent);
+}
+.m-tab b {
+  position: absolute;
+  top: 5px;
+  left: 50%;
+  margin-left: 4px;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 4px;
+  border-radius: 8px;
+  background: var(--accent);
+  color: var(--accent-text);
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 15px;
+  text-align: center;
+}
+
+/* --------------------------------------------------------------------- FAB */
+.m-fab {
+  position: fixed;
+  right: 16px;
+  bottom: calc(66px + env(safe-area-inset-bottom));
+  z-index: 35;
+  width: 52px;
+  height: 52px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--accent-text);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 8px 24px #0000002e;
+  border: 0;
+  padding: 0;
+}
+
+/* --------------------------------------------------------------- 多选动作栏 */
+.m-selectbar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 45;
+  /* 实色：操作条压在列表上，玻璃底会把底层文字透出来 */
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+  padding-bottom: env(safe-area-inset-bottom);
+  box-shadow: 0 -8px 24px -12px #00000026;
+}
+.m-selectbar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 42px;
+  padding: 0 16px;
+  font-size: 13px;
+}
+.m-selectbar-head button {
+  font-size: 13px;
+  color: var(--accent);
+  padding: 6px 2px;
+  background: none;
+}
+/* 多选态顶栏右侧的文字按钮（全选 / 取消全选） */
+.m-textbtn {
+  flex-shrink: 0;
+  height: 40px;
+  padding: 0 10px;
+  margin-left: 2px;
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--accent);
+  background: none;
+}
+.m-textbtn:active {
+  background: var(--surface-subtle);
+}
+.m-selectbar-head b {
+  font-weight: 500;
+  font-size: 13px;
+}
+.m-selectbar-body {
+  display: flex;
+  border-top: 1px solid var(--border);
+}
+.m-selectbar-body button {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  padding: 8px 0 10px;
+  font-size: 11px;
+  color: var(--text);
+  background: none;
+  border-radius: 0;
+}
+.m-selectbar-body button.danger {
+  color: var(--error-text);
+}
+
+/* ---------------------------------------------------------------- 动作面板 */
+.m-sheet-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: #00000033;
+  backdrop-filter: blur(2px);
+  display: flex;
+  align-items: flex-end;
+  animation: m-fade 0.16s ease-out;
+}
+.m-sheet {
+  width: 100%;
+  background: var(--surface);
+  border-radius: 16px 16px 0 0;
+  border-top: 1px solid var(--border);
+  padding: 6px 10px calc(10px + env(safe-area-inset-bottom));
+  animation: m-rise 0.2s cubic-bezier(0.32, 0.72, 0, 1);
+}
+@keyframes m-fade {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes m-rise {
+  from {
+    transform: translateY(100%);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .m-sheet-backdrop,
+  .m-sheet {
+    animation: none;
+  }
+}
+.m-grab {
+  width: 36px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--border-strong);
+  margin: 2px auto 10px;
+}
+.m-sheet-head {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 0 6px 12px;
+  border-bottom: 1px solid var(--border);
+}
+.m-sheet-head .m-sheet-icon {
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  background: var(--surface-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.m-sheet-head b {
+  display: block;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.m-sheet-title {
+  display: block;
+  min-width: 0;
+}
+.m-sheet-head span {
+  display: block;
+  font-size: 11px;
+  color: var(--muted);
+}
+.m-actions {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 2px;
+  padding: 10px 0 4px;
+}
+.m-actions button {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 0;
+  font-size: 11px;
+  color: var(--text);
+  background: none;
+  border-radius: 10px;
+  white-space: nowrap;
+}
+.m-actions button:active {
+  background: var(--surface-subtle);
+}
+.m-actions button:disabled {
+  opacity: 0.35;
+}
+.m-actions button .m-act-icon {
+  width: 38px;
+  height: 38px;
+  border-radius: 11px;
+  background: var(--surface-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.m-actions button.danger {
+  color: var(--error-text);
+}
+.m-actions button.danger .m-act-icon {
+  background: var(--error-bg);
+}
+.m-sheet-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 2px 2px;
+}
+.m-sheet-row button {
+  flex: 1;
+  min-width: 84px;
+  height: 40px;
+  border-radius: 10px;
+  background: var(--surface-subtle);
+  font-size: 12px;
+  color: var(--text);
+  gap: 6px;
+}
+.m-sheet-row button.on {
+  background: var(--selection);
+  color: var(--accent);
+}
+.m-sheet-label {
+  font-size: 11px;
+  color: var(--muted);
+  padding: 10px 6px 0;
+}
+.m-sheet-cancel {
+  width: 100%;
+  height: 46px;
+  border-radius: 12px;
+  background: var(--surface-subtle);
+  font-size: 14px;
+  font-weight: 500;
+  margin-top: 8px;
+  color: var(--text);
+}
+
+/* -------------------------------------------------------------- 分页（Tab） */
+.m-page {
+  position: fixed;
+  left: 0;
+  right: 0;
+  top: 0;
+  bottom: calc(54px + env(safe-area-inset-bottom));
+  z-index: 34;
+  background: var(--background);
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding-top: env(safe-area-inset-top);
+}
+.m-page-head {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  padding: 14px 16px 10px;
+  background: var(--background);
+}
+.m-page-head h2 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 500;
+  letter-spacing: -0.3px;
+}
+.m-page-body {
+  padding: 0 16px 24px;
+}
+.m-group {
+  margin: 12px 0 4px;
+  font-size: 11px;
+  color: var(--muted);
+  padding-left: 2px;
+}
+.m-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 13px 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  margin-bottom: 8px;
+  text-align: left;
+  color: var(--text);
+}
+.m-row:active {
+  background: var(--surface-subtle);
+}
+.m-row > svg {
+  flex-shrink: 0;
+  color: var(--muted);
+}
+.m-row .m-row-text {
+  flex: 1;
+  min-width: 0;
+}
+.m-row .m-row-text b {
+  display: block;
+  font-size: 14px;
+  font-weight: 400;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.m-row .m-row-text span {
+  display: block;
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-top: 2px;
+}
+.m-hint {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.7;
+  padding: 4px 2px 8px;
+}
+.m-job {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 12px 13px;
+  margin-bottom: 8px;
+}
+.m-job-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.m-job-head b {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 400;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.m-job-head span {
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.m-job .progress {
+  margin-top: 8px;
+}
+.m-account-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 15px 14px;
+  border-radius: 14px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  margin-bottom: 14px;
+  text-align: left;
+  color: var(--text);
+}
+.m-account-card .server-badge {
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  display: grid;
+  place-items: center;
+  background: var(--selection);
+  color: var(--accent);
+  flex-shrink: 0;
+}
+.m-account-card .m-row-text {
+  flex: 1;
+  min-width: 0;
+}
+.m-account-card b {
+  display: block;
+  font-size: 15px;
+  font-weight: 500;
+}
+.m-account-card span {
+  display: block;
+  font-size: 11px;
+  color: var(--muted);
+  margin-top: 2px;
+}
+
+/* ============================================================== 媒体查看器 */
+.app.mobile .media-modal,
+.media-modal.m-viewer {
+  padding: 0;
+}
+.app.mobile .media-dialog,
+.media-modal.m-viewer .media-dialog {
+  width: 100% !important;
+  max-width: none;
+  height: 100dvh;
+  border-radius: 0;
+  border: 0;
+  box-shadow: none;
+  display: flex;
+  flex-direction: column;
+  background: #0b0d11;
+}
+.app.mobile .media-head,
+.media-modal.m-viewer .media-head {
+  padding-top: env(safe-area-inset-top);
+  padding-left: 6px;
+  padding-right: 4px;
+  background: #0b0d11;
+  border-bottom-color: #ffffff1a;
+}
+.app.mobile .media-title strong,
+.media-modal.m-viewer .media-title strong {
+  font-size: 13px;
+  color: #f2f4f7;
+}
+.app.mobile .media-title small,
+.media-modal.m-viewer .media-title small {
+  color: #9aa4b2;
+}
+.app.mobile .media-action,
+.media-modal.m-viewer .media-action {
+  color: #e6ebf2;
+}
+.app.mobile .media-action:hover:not(:disabled),
+.media-modal.m-viewer .media-action:hover:not(:disabled) {
+  background: #ffffff1a;
+  color: #fff;
+}
+.app.mobile .photo-dialog .media-stage,
+.media-modal.m-viewer .photo-dialog .media-stage {
+  height: auto !important;
+  flex: 1;
+}
+.app.mobile .photo-tools,
+.media-modal.m-viewer .photo-tools {
+  display: none;
+}
+.app.mobile .photo-nav,
+.media-modal.m-viewer .photo-nav {
+  display: none;
+}
+.app.mobile .video-dialog .video-stage {
+  flex: 1;
+  padding: 0;
+}
+.app.mobile .video-dialog .video-stage video {
+  max-height: 100%;
+  width: 100%;
+}
+.app.mobile .viewer-empty,
+.media-modal.m-viewer .viewer-empty {
+  padding: 0 28px;
+}
+
+/* ================================================================== 布局 */
+.app.mobile {
+  min-width: 0;
+  width: 100%;
+  height: 100dvh;
+  min-height: 0;
+  flex-direction: column;
+  overflow: hidden;
+}
+.app.mobile main {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+}
+/* 只隐藏应用自身的顶栏/工具栏，别误伤查看器里的 <header> */
+.app.mobile .sidebar,
+.app.mobile main > header,
+.app.mobile .navigation,
+.app.mobile .toolbar,
+.app.mobile main > footer,
+.app.mobile .transfer-panel,
+.app.mobile .file-section-heading,
+.app.mobile .list-heading {
+  display: none;
+}
+.app.mobile .content-wrap {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+.app.mobile .file-area {
+  /* 列表是移动端唯一的滚动容器，高度靠上面的 flex 链锁死，内容溢出才滚 */
+  /* 底部要给固定的 Tab 栏让出位置，否则最后一行永远压在 Tab 下面 */
+  padding: 0 0 calc(62px + env(safe-area-inset-bottom));
+  overflow-x: hidden;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
+  overscroll-behavior-y: contain;
+}
+.app.mobile[data-tab="star"] main,
+.app.mobile[data-tab="transfer"] main,
+.app.mobile[data-tab="me"] main {
+  display: none;
+}
+.app.mobile .error-banner {
+  padding: 8px 14px;
+  font-size: 11px;
+  gap: 8px;
+  align-items: flex-start;
+}
+.app.mobile .error-banner button {
+  padding: 4px 8px;
+  font-size: 11px;
+}
+.app.mobile .toast {
+  bottom: calc(70px + env(safe-area-inset-bottom));
+  max-width: 88vw;
+  font-size: 12px;
+  padding: 11px 16px;
+}
+.app.mobile .empty {
+  padding: 70px 20px;
+}
+
+/* 竖屏列表：图标 + 名称 + 一行副信息 */
+.app.mobile .file-list {
+  padding: 0;
+}
+.app.mobile .file-list .file-entry {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-rows: auto auto;
+  column-gap: 12px;
+  align-items: center;
+  min-height: 64px;
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  background: none;
+}
+.app.mobile .file-list .file-entry.selected {
+  background: var(--selection);
+  border-color: var(--border);
+}
+.app.mobile .file-list .file-entry .file-icon,
+.app.mobile .file-list .file-entry .media-thumbnail {
+  grid-column: 1;
+  grid-row: 1 / 3;
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  background: var(--surface-subtle);
+  margin: 0;
+  border: 1px solid transparent;
+}
+.app.mobile .file-list .file-entry .file-icon.large {
+  width: 40px;
+  height: 40px;
+  border: 1px solid transparent;
+  background: var(--surface-subtle);
+  border-radius: 10px;
+  margin: 0;
+  box-shadow: none;
+}
+.app.mobile .file-list .file-entry .file-icon.large small {
+  display: none;
+}
+.app.mobile .file-list .file-entry .file-name {
+  grid-column: 2;
+  grid-row: 1;
+  align-self: end;
+  font-size: 15px;
+  line-height: 1.3;
+  padding: 0;
+}
+.app.mobile .file-list .file-entry .file-sub {
+  display: block;
+  grid-column: 2;
+  grid-row: 2;
+  align-self: start;
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-top: 1px;
+}
+.app.mobile .file-list .file-entry .file-date,
+.app.mobile .file-list .file-entry .file-type,
+.app.mobile .file-list .file-entry .file-size,
+.app.mobile .file-list .file-entry .selection-check,
+.app.mobile .file-list .file-entry .drag-ready {
+  display: none;
+}
+
+/* 文件夹用的是 .folder-icon，单独给成同样的圆角磁贴 + 居中小文件夹 */
+.app.mobile .file-list .file-entry .folder-icon,
+.app.mobile .file-grid .folder-icon.large {
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  box-shadow: none;
+}
+.app.mobile .file-list .file-entry .folder-icon {
+  grid-column: 1;
+  grid-row: 1 / 3;
+  width: 40px;
+  height: 40px;
+  margin: 0;
+  border-radius: 10px;
+}
+.app.mobile .file-list .file-entry .folder-icon:before {
+  position: static;
+  width: 22px;
+  height: 16px;
+  border: 1px solid #e8be62;
+  border-radius: 2px 3px 3px 3px;
+  background: linear-gradient(135deg, #f7d88b, #edc56b);
+  box-shadow: none;
+}
+.app.mobile .file-grid .folder-icon.large {
+  width: 100%;
+  height: auto;
+  aspect-ratio: 1;
+  margin: 0 0 6px;
+  border-radius: 11px;
+}
+.app.mobile .file-grid .folder-icon.large:before {
+  position: static;
+  width: 42px;
+  height: 31px;
+  border: 1px solid #e8be62;
+  border-radius: 3px 5px 5px 5px;
+  background: linear-gradient(135deg, #f7d88b, #edc56b);
+  box-shadow: none;
+}
+.app.mobile .folder-icon:after {
+  display: none;
+}
+
+/* 竖屏网格：三列方形缩略图 */
+.app.mobile .file-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px 8px;
+  padding: 12px;
+}
+.app.mobile .file-grid .file-entry {
+  height: auto;
+  padding: 0;
+  border: 0;
+  background: none;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  border-radius: 10px;
+}
+.app.mobile .file-grid .file-entry.selected {
+  background: none;
+}
+.app.mobile .file-grid .media-thumbnail.large,
+.app.mobile .file-grid .file-icon.large {
+  width: 100%;
+  height: auto;
+  aspect-ratio: 1;
+  margin: 0 0 6px;
+  border-radius: 11px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  box-shadow: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  gap: 4px;
+  overflow: hidden;
+}
+.app.mobile .file-grid .media-thumbnail.large img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.app.mobile .file-grid .file-entry.selected .media-thumbnail.large,
+.app.mobile .file-grid .file-entry.selected .file-icon.large {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+/* 网格里也给出明确的勾选标记，别只靠描边 */
+.app.mobile .file-grid .file-entry.selected:before {
+  content: "";
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--accent);
+  border: 2px solid var(--surface);
+}
+.app.mobile .file-grid .file-entry.selected:after {
+  content: "";
+  position: absolute;
+  top: 13px;
+  right: 14px;
+  width: 7px;
+  height: 3px;
+  border-left: 1.8px solid var(--accent-text);
+  border-bottom: 1.8px solid var(--accent-text);
+  transform: rotate(-45deg);
+}
+.app.mobile .file-grid .file-name {
+  font-size: 12px;
+  line-height: 1.35;
+  text-align: center;
+  padding: 0 2px;
+}
+.app.mobile .file-grid .file-meta {
+  font-size: 11px;
+  margin-top: 2px;
+  text-align: center;
+}
+.app.mobile .file-grid .selection-check,
+.app.mobile .file-grid .drag-ready,
+.app.mobile .file-grid .file-sub {
+  display: none;
+}
+
+/* 弹层：底部弹起 / 全屏 */
+.app.mobile .modal-backdrop {
+  padding: 0;
+  align-items: flex-end;
+}
+.app.mobile .small-modal {
+  width: 100%;
+  border-radius: 16px 16px 0 0;
+  padding: 0 18px calc(16px + env(safe-area-inset-bottom));
+  max-height: 88dvh;
+  overflow: auto;
+}
+.app.mobile .small-modal > input,
+.app.mobile .small-modal textarea {
+  font-size: 16px;
+}
+.app.mobile .modal-actions {
+  margin-top: 18px;
+}
+.app.mobile .modal-actions button {
+  flex: 1;
+  height: 44px;
+  border-radius: 10px;
+}
+.app.mobile .account-panel,
+.app.mobile .trash-panel,
+.app.mobile .audit-panel {
+  width: 100%;
+  max-width: none;
+  height: 100dvh;
+  max-height: 100dvh;
+  border-radius: 0;
+  padding-bottom: env(safe-area-inset-bottom);
+}
+.app.mobile .account-panel .modal-heading,
+.app.mobile .trash-panel .modal-heading,
+.app.mobile .audit-panel .modal-heading {
+  padding-top: calc(16px + env(safe-area-inset-top));
+  position: sticky;
+  top: 0;
+  background: var(--surface);
+  z-index: 2;
+}
+.app.mobile input,
+.app.mobile select,
+.app.mobile textarea {
+  font-size: 16px;
+}
+.app.mobile button {
+  -webkit-tap-highlight-color: transparent;
+}
+.app.mobile .file-entry {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+/* 长按缩略图会弹\"保存图片\"并打断手势，让事件统一落在条目上 */
+.app.mobile .file-entry img,
+.app.mobile .file-entry .media-thumbnail,
+.app.mobile .file-entry .file-icon {
+  pointer-events: none;
+  -webkit-touch-callout: none;
+  -webkit-user-drag: none;
+}
+
+/* 触屏不要残留 hover 态 */
+@media (hover: none) {
+  .app.mobile button:hover,
+  .app.mobile .file-entry:hover,
+  .app.mobile .nav-item:hover,
+  .app.mobile .m-row:hover {
+    background: none;
+  }
+  .app.mobile .file-entry:hover .selection-check {
+    opacity: 0;
+  }
+}

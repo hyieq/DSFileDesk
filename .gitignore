@@ -15,3 +15,8 @@ src-tauri/gen/schemas/
 
 # TLS 私钥与证书从不入库
 certs/
+
+# Android 构建中间产物（成品 apk 在 android/release/，已被上面的 release/ 覆盖）
+android/build/
+# 注意：android/keystore/ 故意入库。覆盖安装要求签名一致，
+# 丢了签名库就只能让用户卸载重装，代价比"私钥在私有仓库里"更大。

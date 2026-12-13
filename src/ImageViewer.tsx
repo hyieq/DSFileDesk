@@ -1,3 +1,4 @@
+import { createPortal } from "react-dom";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronLeft,
@@ -11,6 +12,7 @@ import {
   ImageOff,
 } from "lucide-react";
 import { size as formatSize, type Entry } from "./model";
+import useIsMobile from "./useIsMobile";
 import { getMedia, type MediaResult } from "./media";
 
 const MIN_ZOOM = 0.25;
@@ -21,11 +23,14 @@ export default function ImageViewer({
   files,
   initialPath,
   onClose,
+  resolve,
 }: {
   id: string;
   files: Entry[];
   initialPath: string;
   onClose: () => void;
+  /** 自定义取图方式；相册用它给 2K 预览直链，默认走 load_media */
+  resolve?: (entry: Entry) => Promise<MediaResult>;
 }) {
   const [index, setIndex] = useState(
     Math.max(
@@ -35,6 +40,7 @@ export default function ImageViewer({
   );
   const [media, setMedia] = useState<MediaResult | null>(null);
   const [error, setError] = useState("");
+  const mobile = useIsMobile();
   const [zoom, setZoom] = useState(1);
   const [rotation, setRotation] = useState(0);
   const [pan, setPan] = useState({ x: 0, y: 0 });
@@ -47,6 +53,7 @@ export default function ImageViewer({
   const drag = useRef<{ x: number; y: number; px: number; py: number } | null>(
     null,
   );
+  const swipe = useRef<{ x: number; y: number } | null>(null);
   const root = useRef<HTMLDivElement>(null);
   const entry = files[index];
 
@@ -75,7 +82,10 @@ export default function ImageViewer({
     setMedia(null);
     setError("");
     reset();
-    getMedia(id, entry, true)
+    const load = resolve
+      ? () => resolve(entry)
+      : () => getMedia(id, entry, true);
+    load()
       .then((result) => {
         if (!disposed) setMedia(result);
       })
@@ -85,7 +95,7 @@ export default function ImageViewer({
     return () => {
       disposed = true;
     };
-  }, [id, entry.path, retry]);
+  }, [id, entry.path, retry, resolve]);
 
   /* 键盘：Esc 关闭、方向键切换、加减缩放、0 复位 */
   useEffect(() => {
@@ -163,9 +173,10 @@ export default function ImageViewer({
     .filter(Boolean)
     .join(" · ");
 
-  return (
+  /* 渲染到 body：相册页有自己的层叠上下文，留在里面会被底部 Tab 压住 */
+  return createPortal(
     <div
-      className="media-modal"
+      className={`media-modal${mobile ? " m-viewer" : ""}`}
       onPointerDown={(event) => {
         if (event.target === event.currentTarget) onClose();
       }}
@@ -248,7 +259,12 @@ export default function ImageViewer({
             setPan({ x: 0, y: 0 });
           }}
           onPointerDown={(e) => {
-            if (e.button !== 0 || !media || zoom <= 1) return;
+            if (e.button !== 0 || !media) return;
+            if (zoom <= 1) {
+              /* 未放大时把横向拖拽识别为翻页 */
+              swipe.current = { x: e.clientX, y: e.clientY };
+              return;
+            }
             e.currentTarget.setPointerCapture(e.pointerId);
             drag.current = { x: e.clientX, y: e.clientY, px: pan.x, py: pan.y };
           }}
@@ -259,11 +275,19 @@ export default function ImageViewer({
                 y: drag.current.py + e.clientY - drag.current.y,
               });
           }}
-          onPointerUp={() => {
+          onPointerUp={(e) => {
             drag.current = null;
+            const start = swipe.current;
+            swipe.current = null;
+            if (!start) return;
+            const dx = e.clientX - start.x;
+            const dy = e.clientY - start.y;
+            if (Math.abs(dx) > 55 && Math.abs(dx) > Math.abs(dy) * 1.4)
+              change(dx < 0 ? 1 : -1);
           }}
           onPointerCancel={() => {
             drag.current = null;
+            swipe.current = null;
           }}
         >
           {media ? (
@@ -325,6 +349,7 @@ export default function ImageViewer({
           )}
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

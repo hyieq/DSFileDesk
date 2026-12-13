@@ -226,10 +226,43 @@ async function sweep() {
   }
 }
 
+/** 缓存 key：真实路径 + 修改时间 + 大小 + 宽度 + 类型 */
+export function cacheKey(abs, size, mtimeMs, width, kind) {
+  return crypto
+    .createHash("sha1")
+    .update(`${abs}|${Math.floor(mtimeMs)}|${size}|${width}|${kind}`)
+    .digest("hex");
+}
+
+export function cachePath(root, hash, kind) {
+  const ext = kind === "video" ? ".jpg" : ".webp";
+  return path.join(root, hash.slice(0, 2), hash.slice(2) + ext);
+}
+
 /**
- * 返回缩略图文件路径与 MIME，无法生成时返回 null（调用方降级为原图）。
+ * 只查缓存、不做任何 stat 或解码。size/mtime 由调用方提供。
+ * 命中返回文件信息，未命中返回 null。
  */
-export async function thumbnail(abs, width = 480) {
+export async function lookup(abs, size, mtimeMs, width, root = thumbDir()) {
+  const kind = kindOf(abs);
+  if (!kind) return null;
+  const file = cachePath(root, cacheKey(abs, size, mtimeMs, width, kind), kind);
+  if (!(await exists(file))) return null;
+  return {
+    file,
+    type: kind === "video" ? "image/jpeg" : "image/webp",
+    cached: true,
+  };
+}
+
+/**
+ * 渲染指定宽度的缩略图到 root 目录，返回文件路径与 MIME；无法生成时返回 null。
+ *
+ * root 可传：不传就是按需缓存目录（受 MAX_BYTES 的 LRU 约束），
+ * 相册预生成会传自己的目录，那里的缓存不受 LRU 淘汰。
+ * 两种用途共用同一个全局并发闸门，NAS 的 CPU 不会被两边同时压满。
+ */
+export async function render(abs, width = 480, root = thumbDir()) {
   const kind = kindOf(abs);
   if (!kind) return null;
   if (kind === "image" && !sharp) return null;
@@ -238,20 +271,15 @@ export async function thumbnail(abs, width = 480) {
   const stat = await fsp.stat(abs);
   if (!stat.isFile()) return null;
 
-  const hash = crypto
-    .createHash("sha1")
-    .update(`${abs}|${Math.floor(stat.mtimeMs)}|${stat.size}|${width}|${kind}`)
-    .digest("hex");
-  const ext = kind === "video" ? ".jpg" : ".webp";
-  const out = path.join(thumbDir(), hash.slice(0, 2), hash.slice(2) + ext);
+  const out = cachePath(root, cacheKey(abs, stat.size, stat.mtimeMs, width, kind), kind);
   const type = kind === "video" ? "image/jpeg" : "image/webp";
 
-  if (await exists(out)) return { file: out, type };
+  if (await exists(out)) return { file: out, type, cached: true };
 
   const running = pending.get(out);
   if (running) {
     await running.catch(() => {});
-    if (await exists(out)) return { file: out, type };
+    if (await exists(out)) return { file: out, type, cached: false };
     return null;
   }
 
@@ -268,8 +296,16 @@ export async function thumbnail(abs, width = 480) {
     return null;
   }
   if (!(await exists(out))) return null;
-  void sweep();
-  return { file: out, type };
+  return { file: out, type, cached: false };
+}
+
+/**
+ * 返回缩略图文件路径与 MIME，无法生成时返回 null（调用方降级为原图）。
+ */
+export async function thumbnail(abs, width = 480) {
+  const made = await render(abs, width, thumbDir());
+  if (made) void sweep();
+  return made;
 }
 
 export const config = {

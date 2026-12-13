@@ -7,6 +7,10 @@
   var path = q.get("path") || "";
   var name = path.split("/").pop() || path;
   var ext = (name.split(".").pop() || "").toLowerCase();
+  /* embed=1：在 App 内同页打开（没有多窗口），返回按钮要回到列表 */
+  var embed = q.get("embed") === "1";
+  /* Android 壳注入的原生桥：下载交给系统下载管理器 */
+  var bridge = window.FileDeskBridge || null;
 
   var stage = document.getElementById("stage");
   var fname = document.getElementById("fname");
@@ -16,10 +20,19 @@
   document.title = name + " · 预览";
 
   document.getElementById("btn-close").onclick = function () {
+    if (embed) {
+      if (window.history.length > 1) history.back();
+      else location.href = "/";
+      return;
+    }
     if (window.history.length > 1) window.close();
     else location.href = "/";
   };
   document.getElementById("btn-download").onclick = function () {
+    if (bridge && bridge.download) {
+      bridge.download(JSON.stringify([path]), name);
+      return;
+    }
     var xhr = new XMLHttpRequest();
     xhr.open("POST", "/api/fs/download");
     xhr.setRequestHeader("Content-Type", "application/json");
@@ -389,6 +402,28 @@
     if (!path) return fail("缺少文件路径");
 
     if (ext === "pdf") {
+      /* Android WebView 没有内置 PDF 阅读器，iframe 里只会是一片空白 */
+      if (/FileDeskApp/.test(navigator.userAgent)) {
+        stage.innerHTML = "";
+        var pdfBox = document.createElement("div");
+        pdfBox.className = "err";
+        var pdfH = document.createElement("h3");
+        pdfH.textContent = "此设备无法内嵌预览 PDF";
+        var pdfP = document.createElement("p");
+        pdfP.textContent = "可以用右上角的「下载」保存后，用系统里的 PDF 阅读器打开。";
+        var pdfBtn = document.createElement("button");
+        pdfBtn.textContent = "下载这份 PDF";
+        pdfBtn.className = "primary";
+        pdfBtn.onclick = function () {
+          document.getElementById("btn-download").click();
+        };
+        pdfBox.appendChild(pdfH);
+        pdfBox.appendChild(pdfP);
+        pdfBox.appendChild(pdfBtn);
+        stage.appendChild(pdfBox);
+        fmeta.textContent = "PDF";
+        return;
+      }
       stage.classList.add("noscroll");
       var ifr = document.createElement("iframe");
       ifr.src = "/api/fs/inline?path=" + encodeURIComponent(path);

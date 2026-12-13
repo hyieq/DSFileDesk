@@ -3,6 +3,9 @@ import ReactDOM from "react-dom/client";
 import App from "./App";
 import "./style.css";
 import "./theme.css";
+import "./mobile.css";
+import "./album.css";
+import "./mediaViewer.css";
 const savedTheme = localStorage.getItem("filedesk-theme");
 document.documentElement.dataset.theme =
   savedTheme === "light" || savedTheme === "dark"

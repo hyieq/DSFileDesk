@@ -218,6 +218,18 @@ export async function invoke<T = unknown>(
     }
     case "download": {
       const name = String(args.destination || args.name || "download");
+      /* Android 壳里交给系统下载管理器：有通知、能续传、不占 WebView 内存 */
+      const bridge = (
+        window as unknown as {
+          FileDeskBridge?: {
+            download?: (paths: string, name: string) => void;
+          };
+        }
+      ).FileDeskBridge;
+      if (bridge?.download) {
+        bridge.download(JSON.stringify(args.paths || []), name);
+        return name as T;
+      }
       const response = await fetch("/api/fs/download", {
         method: "POST",
         credentials: "same-origin",
@@ -340,7 +352,7 @@ export function getCurrentWebview() {
 }
 
 export function open(
-  options: { multiple?: boolean; directory?: boolean } = {},
+  options: { multiple?: boolean; directory?: boolean; capture?: boolean } = {},
 ) {
   return new Promise<File[]>((resolve) => {
     const input = document.createElement("input");
@@ -349,6 +361,10 @@ export function open(
     if (options.directory) {
       (input as unknown as { webkitdirectory: string }).webkitdirectory =
         "true";
+    }
+    if (options.capture) {
+      input.accept = "image/*";
+      (input as unknown as { capture: string }).capture = "environment";
     }
     input.onchange = () => resolve(Array.from(input.files || []));
     input.click();
