@@ -6,9 +6,11 @@ const BASE = process.env.APP_URL || "http://127.0.0.1:1461";
 const OUT = "D:/tmp/shots";
 fs.mkdirSync(OUT, { recursive: true });
 
-const list = await (await fetch(`http://127.0.0.1:${PORT}/json/list`)).json();
-const page = list.find((t) => t.type === "page");
-if (!page) throw new Error("没有可用的页面目标");
+const page = await (
+  await fetch(`http://127.0.0.1:${PORT}/json/new?about:blank`, {
+    method: "PUT",
+  })
+).json();
 
 const ws = new WebSocket(page.webSocketDebuggerUrl);
 let seq = 0;
@@ -18,7 +20,9 @@ ws.addEventListener("message", (raw) => {
   if (msg.id && waiting.has(msg.id)) {
     const { resolve, reject } = waiting.get(msg.id);
     waiting.delete(msg.id);
-    msg.error ? reject(new Error(JSON.stringify(msg.error))) : resolve(msg.result);
+    msg.error
+      ? reject(new Error(JSON.stringify(msg.error)))
+      : resolve(msg.result);
   }
 });
 const send = (method, params = {}) =>
@@ -95,8 +99,9 @@ const settle = async (ms = 20000) => {
   let stable = 0;
   while (Date.now() - started < ms) {
     const s = await state();
+    if (!s.busy && s.more === "已经到底了") return s;
     if (!s.busy && s.tiles === last) {
-      if (++stable >= 3) return s;
+      if (++stable >= 8) return s;
     } else stable = 0;
     last = s.tiles;
     await sleep(200);
@@ -112,7 +117,10 @@ await send("Emulation.setDeviceMetricsOverride", {
   deviceScaleFactor: 2,
   mobile: true,
 });
-await send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+await send("Emulation.setTouchEmulationEnabled", {
+  enabled: true,
+  maxTouchPoints: 5,
+});
 await send("Emulation.setEmulatedMedia", {
   features: [{ name: "prefers-color-scheme", value: "light" }],
 });
@@ -180,7 +188,16 @@ while (guard++ < 80) {
   if (!now.busy && now.more === "已经到底了") break;
 }
 const s2 = await settle();
-console.log("翻到底", JSON.stringify({ tiles: s2.tiles, maxTiles, trimmed, more: s2.more, last: s2.dates.slice(-2) }));
+console.log(
+  "翻到底",
+  JSON.stringify({
+    tiles: s2.tiles,
+    maxTiles,
+    trimmed,
+    more: s2.more,
+    last: s2.dates.slice(-2),
+  }),
+);
 await shot("album-window-bottom");
 
 /* 3) 回到顶部：应该反向补回被丢掉的分组，且当前看到的那张不能跳 */
@@ -201,7 +218,15 @@ const upProbe = await evaluate(`(() => {
   const el = [...document.querySelectorAll('.album-tile')].find(t => t.dataset.path === p.name);
   return el ? { name: p.name, before: p.top, after: Math.round(el.getBoundingClientRect().top) } : 'gone';
 })()`);
-console.log("回到顶", JSON.stringify({ tiles: s3.tiles, first: s3.dates[0], scrollTop: s3.scrollTop, probe: upProbe }));
+console.log(
+  "回到顶",
+  JSON.stringify({
+    tiles: s3.tiles,
+    first: s3.dates[0],
+    scrollTop: s3.scrollTop,
+    probe: upProbe,
+  }),
+);
 
 /* 4) 年月面板 */
 const title = await box(".album-title-button");
@@ -245,7 +270,16 @@ if (!target) throw new Error("年月面板里没有可见的月份按钮");
 await touch(target.x, target.y);
 await sleep(600);
 const s5 = await settle();
-console.log("跳转后", JSON.stringify({ target, dates: s5.dates.slice(0, 2), tiles: s5.tiles, scrollTop: s5.scrollTop, sheet: await evaluate(`!!document.querySelector('.album-sheet')`) }));
+console.log(
+  "跳转后",
+  JSON.stringify({
+    target,
+    dates: s5.dates.slice(0, 2),
+    tiles: s5.tiles,
+    scrollTop: s5.scrollTop,
+    sheet: await evaluate(`!!document.querySelector('.album-sheet')`),
+  }),
+);
 await shot("album-window-jump");
 
 /* 6) 切到别的 Tab 再回来：位置要保住，不能跳回顶部 */
@@ -278,7 +312,10 @@ await sleep(900);
 const posAfter = await evaluate(
   `Math.round(document.querySelector('.album-scroll').scrollTop)`,
 );
-console.log("切 Tab 往返", JSON.stringify({ posBefore, posAfter, hiddenWhileAway }));
+console.log(
+  "切 Tab 往返",
+  JSON.stringify({ posBefore, posAfter, hiddenWhileAway }),
+);
 
 /* 7) 长按多选：操作条必须压在底部 Tab 之上 */
 const tile = await evaluate(`(() => {
@@ -314,7 +351,9 @@ const bar = await evaluate(`(() => {
 console.log("多选条", JSON.stringify(bar));
 await shot("album-window-select");
 
-const total = Number(((s1.sub || "").match(/^[\d,]+/) || ["0"])[0].replace(/,/g, ""));
+const total = Number(
+  ((s1.sub || "").match(/^[\d,]+/) || ["0"])[0].replace(/,/g, ""),
+);
 const expectMonth = `${target.year}年${target.label}月`;
 const checks = [
   ["首屏有照片", s1.tiles > 0 && s1.dates.length >= 1],
@@ -325,13 +364,26 @@ const checks = [
   ["滚到底部", s2.more === "已经到底了"],
   ["向下加载位置不跳", !!probe && Math.abs(probe.after - probe.before) <= 30],
   ["反向补齐生效", s3.tiles > s2.tiles && s3.dates[0] !== s2.dates[0]],
-  ["向上加载位置不跳", !!upProbe && upProbe !== "gone" && Math.abs(upProbe.after - upProbe.before) <= 30],
+  [
+    "向上加载位置不跳",
+    !!upProbe &&
+      upProbe !== "gone" &&
+      Math.abs(upProbe.after - upProbe.before) <= 30,
+  ],
   ["年月面板有年份和月份", picker.years.length >= 2 && picker.months >= 12],
   ["月份计数等于总数", picker.sum === total],
   ["面板盖住底部 Tab", picker.coversTabs],
-  ["跳转到指定月份", s5.tiles > 0 && s5.scrollTop === 0 && (s5.dates[0] || "").startsWith(expectMonth)],
+  [
+    "跳转到指定月份",
+    s5.tiles > 0 &&
+      s5.scrollTop === 0 &&
+      (s5.dates[0] || "").startsWith(expectMonth),
+  ],
   ["跳转后不自动往上补", s5.tiles <= 300],
-  ["跳转后面板关闭", !(await evaluate(`!!document.querySelector('.album-sheet')`))],
+  [
+    "跳转后面板关闭",
+    !(await evaluate(`!!document.querySelector('.album-sheet')`)),
+  ],
   ["切走时隐藏而不卸载", hiddenWhileAway],
   ["切回后位置保留", posBefore > 0 && Math.abs(posAfter - posBefore) <= 4],
   ["多选条在 Tab 之上", !!bar && bar.onTop && bar.selected === 1],
@@ -344,3 +396,4 @@ for (const [name, ok] of checks) console.log(`${ok ? "✓" : "✗"} ${name}`);
 if (checks.some(([, ok]) => !ok)) process.exitCode = 1;
 
 ws.close();
+await fetch(`http://127.0.0.1:${PORT}/json/close/${page.id}`);

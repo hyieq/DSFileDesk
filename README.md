@@ -140,9 +140,9 @@ docker run --rm -v /vol4/1000/docker/fnfiledesk:/app -v /vol4:/mnt/vol4 -v /vol5
 
 ### 缩略图
 
-网格视图不再把原图当缩略图，改由服务端生成：图片用 `sharp` 缩放到 360/420/560 像素的 WebP，视频用 `ffmpeg` 抓第 3 秒的一帧存成 JPEG，结果按「路径 + 修改时间 + 大小 + 宽度」缓存到 `data/thumbs`。一张 14MB 的照片会变成约 12KB。
+网格视图不再把原图当缩略图，改由服务端生成：图片用 `sharp` 缩放到 360/420/560 像素的 WebP，视频用 `ffmpeg` 抓第 3 秒的一帧存成 JPEG，结果按「路径 + 修改时间 + 大小 + 宽度」缓存到 `data/thumbs`。一张 14MB 的照片会变成约 12KB。全屏查看器与相册默认请求 2048px 预览，服务端不再把它截成 1280px。
 
-这两个依赖是可选的，缺失时接口返回 501，前端自动退回「原图 / 浏览器端抓帧」。安装方式（在 NAS 上执行一次即可，装进挂载目录所以重建容器不会丢）：
+这两个依赖是可选的，缺失时接口返回 501。视频网格可退回浏览器按需抓帧；图片网格只显示失败占位，不能因预览失败自动下载原图。安装方式（在 NAS 上执行一次即可，装进挂载目录所以重建容器不会丢）：
 
 ```bash
 docker run --rm -v /vol4/1000/docker/fnfiledesk:/app -w /app \
@@ -185,7 +185,9 @@ docker run --rm -v /vol4/1000/docker/fnfiledesk:/app -w /app \
 ### 时间轴：年月跳转与窗口化
 
 - **年月跳转**：点相册标题打开月份面板（按年分组、带每月张数），选某月直接从那个月开头加载。
-  跳转后**不会**自动往上补 —— 用户就是要停在那儿。
+  跳转当帧不自动往上补，先把目标月锚定在顶部；但 `nextAfter` 必须保留。手动上拉始终可请求较新日期，用户离开顶部后再回来也会恢复自动补页，不能用一次性触屏门控把列表锁在旧年份。
+- **时间轴快滑**：气泡固定在屏幕中部偏左，避开右侧手指；每帧最多处理一次，跨月只保留最后一个请求并中止旧请求。
+  缩略图由可见区域观察器按需加载，不能一次发出整窗口的请求；失败自动重试一次，占位可轻触重试。
 - **窗口化**：已加载条目上限 4000（`Album.tsx` 的 `MAX_ITEMS`）。往下翻超限时丢掉最早的整组，
   往上滚到头时用 `after` 游标反向补齐，所以 3 万张也不会把手机 WebView 的 DOM 撑爆。
 - **位置补偿**：增删分组前后锚定视口顶部那张图（`data-path`），按它的位移补 `scrollTop`。
@@ -224,6 +226,8 @@ docker run --rm -v /vol4/1000/docker/fnfiledesk:/app -w /app \
 
 `album.generate()` 按时间倒序逐张生成（最近拍的先做），走 `thumbs.mjs` 的全局并发闸门，
 和按需缩略图共享 CPU 预算。缓存超过 `maxBytes`（默认 30GB）自动停下，设置页会提示。
+**进度按媒体文件计数**：每项包含缩略图与 2K 预览两档缓存，不能显示成照片数的两倍。
+新任务用 `generate.unit="media"` 标识；前端兼容旧后端正在运行的两档任务，发布前端无需中断生成。
 
 容量参考：缩略图约 25KB/张，2K 预览约 200~400KB/张，1 万张合计约 3GB。
 
@@ -253,6 +257,10 @@ npm run test:album                    # 时间轴 18 项 + 扫描健壮性 18 �
 npm run bench:album                   # 3 万条索引压测
 npm run test:gestures                 # 手势数学 20 项（纯函数，无需服务）
 node scripts/verify-album-window.mjs  # 窗口化、位置补偿、年月跳转、Tab 往返、层级、兜底
+node scripts/verify-album-scrub.mjs   # 慢网跨月、请求取消、缩略图、反向补页、气泡避手（默认 1462）
+# 可用环境变量指定目标：APP_URL、ALBUM_OLD_MONTH、ALBUM_OLDER_MONTH、
+# ALBUM_RECENT_MONTH、ALBUM_TARGET_YEAR；专项回归应包含 2021 → 2022。
+node scripts/verify-media-loading.mjs # 两入口默认 2K、横滑无原图、主动原图、缩略图失败占位
 node scripts/verify-media-viewer.mjs  # 全屏查看器：沉浸态、点击显隐、双指缩放、翻页、原图
 node scripts/verify-back.mjs          # 相册内返回键层级
 node scripts/verify-back-tab.mjs      # 相册在后台不吞返回键

@@ -1290,8 +1290,9 @@ export async function handle(req, res) {
     if (route === "/api/fs/thumb" && (method === "GET" || method === "HEAD")) {
       requireUser(req);
       const target = url.searchParams.get("path") || "";
+      /* 网格缩略图一般 360~560px；全屏查看器与相册一致，默认 2K 预览。 */
       const width = Math.min(
-        1280,
+        2048,
         Math.max(64, Number(url.searchParams.get("w")) || 480),
       );
       let made = null;

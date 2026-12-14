@@ -50,7 +50,11 @@ const PREVIEW = 2048;
 const WEEK = "日一二三四五六";
 
 function dayStart(value: Date) {
-  return new Date(value.getFullYear(), value.getMonth(), value.getDate()).getTime();
+  return new Date(
+    value.getFullYear(),
+    value.getMonth(),
+    value.getDate(),
+  ).getTime();
 }
 
 function dateLabel(date: string) {
@@ -153,23 +157,82 @@ function toEntry(item: AlbumItem): Entry {
   };
 }
 
-/** 缩略图：RAW / HEIC 这类服务端解不了的格式会 501，给个占位而不是破图 */
+/** 只给可见区域附近的图发请求，避免快速跨年后旧位置的大量 lazy 请求堵住当前屏。 */
 function TileImage({ item }: { item: AlbumItem }) {
-  const [broken, setBroken] = useState(false);
-  if (broken)
+  const ref = useRef<HTMLSpanElement>(null);
+  const visible = useRef(false);
+  const retryTimer = useRef(0);
+  const [nearby, setNearby] = useState(false);
+  const [loaded, setLoaded] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const [failed, setFailed] = useState(false);
+  const url = albumPhotoUrl(item.path, THUMB);
+
+  useEffect(() => {
+    const node = ref.current;
+    if (!node) return;
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        const inside = entry.isIntersecting;
+        visible.current = inside;
+        setNearby(inside);
+      },
+      /* 只预加载前后一小段，不把 4000 条窗口都变成网络请求 */
+      { rootMargin: "280px 0px", threshold: 0.01 },
+    );
+    observer.observe(node);
+    return () => {
+      observer.disconnect();
+      visible.current = false;
+      if (retryTimer.current) window.clearTimeout(retryTimer.current);
+    };
+  }, []);
+
+  if (failed)
     return (
-      <span className="album-fallback">
-        <i>{extension(item.name) || (item.kind === "video" ? "视频" : "图片")}</i>
+      <span
+        ref={ref}
+        className="album-fallback"
+        role="button"
+        aria-label={`重新加载 ${item.name} 的缩略图`}
+        onClick={(event) => {
+          event.stopPropagation();
+          setFailed(false);
+          setLoaded(false);
+          setAttempt((value) => value + 1);
+        }}
+      >
+        <i>
+          {extension(item.name) || (item.kind === "video" ? "视频" : "图片")}
+        </i>
+        <small>轻触重试</small>
       </span>
     );
   return (
-    <img
-      loading="lazy"
-      decoding="async"
-      src={albumPhotoUrl(item.path, THUMB)}
-      alt=""
-      onError={() => setBroken(true)}
-    />
+    <span
+      ref={ref}
+      className={`album-thumb${nearby && !loaded ? " loading" : ""}`}
+    >
+      {nearby && (
+        <img
+          key={attempt}
+          decoding="async"
+          src={url}
+          alt=""
+          draggable={false}
+          onLoad={() => setLoaded(true)}
+          onError={() => {
+            if (retryTimer.current) window.clearTimeout(retryTimer.current);
+            /* 弱网或服务正在生成时自动再试一次，不永久留下一块空白 */
+            if (attempt === 0) {
+              retryTimer.current = window.setTimeout(() => {
+                if (visible.current) setAttempt(1);
+              }, 700);
+            } else setFailed(true);
+          }}
+        />
+      )}
+    </span>
   );
 }
 
@@ -220,12 +283,20 @@ export default function Album({
   const [scrubbingUI, setScrubbingUI] = useState(false);
 
   const busy = useRef(false);
+  const requestVersion = useRef(0);
+  const activeRequest = useRef<AbortController | null>(null);
+  const activeAt = useRef<string | null>(null);
+  const queuedJump = useRef<string | null>(null);
+  /** 定位当帧不自动补页；一旦用户滚动过，顶部恢复正常双向分页。 */
+  const autoUpReady = useRef(true);
   const scroller = useRef<HTMLDivElement>(null);
   const scrubBar = useRef<HTMLDivElement>(null);
   const colsRef = useRef(cols);
   const scrubbing = useRef(false);
   const scrubPoint = useRef({ x: 0, y: 0 });
   const scrubMonth = useRef("");
+  const scrubRaf = useRef(0);
+  const scrubText = useRef<HTMLDivElement>(null);
   const colHintTimer = useRef(0);
   const topSentinel = useRef<HTMLDivElement>(null);
   const bottomSentinel = useRef<HTMLDivElement>(null);
@@ -295,8 +366,63 @@ export default function Album({
   }, [cols]);
 
   const load = useCallback(
-    async (mode: "reset" | "down" | "up", at = "") => {
-      if (busy.current) return;
+    async (mode: "reset" | "down" | "up", at = ""): Promise<void> => {
+      if (mode === "reset") {
+        /* 拖回正在加载的月份不再重新发请求，避免最后目标反复被中止 */
+        if (activeAt.current === at || queuedJump.current === at) return;
+        const version = ++requestVersion.current;
+        /* 快滑只保留最后一个目标月。中止旧请求，避免 2023 的响应覆盖 2024。 */
+        if (busy.current) {
+          queuedJump.current = at;
+          activeRequest.current?.abort();
+          return;
+        }
+        /* 与触屏类型无关：所有设备跳转后都能向上补回较新的照片。 */
+        autoUpReady.current = !at;
+        busy.current = true;
+        setLoading(true);
+        const controller = new AbortController();
+        activeRequest.current = controller;
+        activeAt.current = at;
+        try {
+          const page = await albumTimeline(
+            { at, limit: PAGE },
+            controller.signal,
+          );
+          if (version !== requestVersion.current) return;
+          captureAnchor(true);
+          commit(page.groups);
+          /* 关键：跳到旧月份不代表它前面没有照片，向上游标必须保留。 */
+          setMoreUp(!!page.nextAfter);
+          setMoreDown(!!page.nextBefore);
+          setTotal(page.total);
+          setError("");
+        } catch (e) {
+          if (
+            !controller.signal.aborted &&
+            version === requestVersion.current
+          ) {
+            anchor.current = null;
+            setError(String(e));
+          }
+        } finally {
+          if (activeRequest.current === controller) {
+            activeRequest.current = null;
+            activeAt.current = null;
+          }
+          busy.current = false;
+          setLoading(false);
+          if (queuedJump.current !== null) {
+            const nextAt = queuedJump.current;
+            queuedJump.current = null;
+            void load("reset", nextAt);
+          }
+        }
+        return;
+      }
+
+      if (busy.current || queuedJump.current !== null || scrubbing.current)
+        return;
       const current = windowRef.current;
       const first = current[0]?.items[0];
       const last = current[current.length - 1]?.items.slice(-1)[0];
@@ -305,24 +431,20 @@ export default function Album({
 
       busy.current = true;
       setLoading(true);
-
+      const version = requestVersion.current;
+      const controller = new AbortController();
+      activeRequest.current = controller;
+      activeAt.current = null;
       try {
         const page = await albumTimeline(
-          mode === "reset"
-            ? { at, limit: PAGE }
-            : mode === "up"
-              ? { after: cursorOf(first), limit: PAGE }
-              : { before: cursorOf(last), limit: PAGE },
+          mode === "up"
+            ? { after: cursorOf(first), limit: PAGE }
+            : { before: cursorOf(last), limit: PAGE },
+          controller.signal,
         );
-
+        if (version !== requestVersion.current) return;
         let next: AlbumGroup[];
-        if (mode === "reset") {
-          next = page.groups;
-          /* 刚跳到某个月：上面还有更新的照片，但用户就是要停在这儿，
-             只有窗口被裁掉过顶部分才允许往上补 */
-          setMoreUp(false);
-          setMoreDown(!!page.nextBefore);
-        } else if (mode === "up") {
+        if (mode === "up") {
           const merged = joinGroups(page.groups, current, "start");
           next = trimWindow(merged, "up");
           setMoreUp(!!page.nextAfter);
@@ -334,16 +456,27 @@ export default function Album({
           if (next.length < merged.length) setMoreUp(true);
         }
         /* 提交前锚定：此刻 DOM 还是旧的，量出来的位置才准 */
-        captureAnchor(mode === "reset");
+        captureAnchor(false);
         commit(next);
         setTotal(page.total);
         setError("");
       } catch (e) {
-        anchor.current = null;
-        setError(String(e));
+        if (!controller.signal.aborted && version === requestVersion.current) {
+          anchor.current = null;
+          setError(String(e));
+        }
       } finally {
+        if (activeRequest.current === controller) {
+          activeRequest.current = null;
+          activeAt.current = null;
+        }
         busy.current = false;
         setLoading(false);
+        if (queuedJump.current !== null) {
+          const nextAt = queuedJump.current;
+          queuedJump.current = null;
+          void load("reset", nextAt);
+        }
       }
     },
     [captureAnchor, commit],
@@ -384,7 +517,9 @@ export default function Album({
       if (value === undefined) {
         const top = node.getBoundingClientRect().top;
         let date = "";
-        for (const el of node.querySelectorAll<HTMLElement>("section[data-date]")) {
+        for (const el of node.querySelectorAll<HTMLElement>(
+          "section[data-date]",
+        )) {
           if (el.getBoundingClientRect().bottom > top + 2) {
             date = el.dataset.date || "";
             break;
@@ -410,10 +545,13 @@ export default function Album({
     if (!node) return;
     const onScroll = () => {
       savedScroll.current = node.scrollTop;
+      /* 用户离开定位点后，恢复顶部可见时的自动预取；
+         跳转布局产生的 scrollTop=0 事件不会误开门。 */
+      if (node.scrollTop > 2) autoUpReady.current = true;
       if (scrollRaf.current) return;
       scrollRaf.current = requestAnimationFrame(() => {
         scrollRaf.current = 0;
-        updateThumb();
+        if (!scrubbing.current) updateThumb();
       });
     };
     node.addEventListener("scroll", onScroll, { passive: true });
@@ -471,6 +609,47 @@ export default function Album({
       node.scrollTop = savedScroll.current;
   }, [active]);
 
+  /* 月份跳转落在真正的顶部。触屏下拉、鼠标向上滚或 PageUp 时再补更新的照片，
+     不能靠一个刚挂载就必定可见的哨兵自动补，否则会把定位锚点改掉。 */
+  useEffect(() => {
+    const node = scroller.current;
+    if (!node) return;
+    let startY = 0;
+    const touchStart = (event: TouchEvent) => {
+      if (event.touches.length === 1) startY = event.touches[0].clientY;
+    };
+    const touchMove = (event: TouchEvent) => {
+      if (scrubbing.current || event.touches.length !== 1) return;
+      const delta = event.touches[0].clientY - startY;
+      /* 手动上拉不依赖自动预取门控。即使触摸/滚动事件在 WebView 中
+         丢失了一部分，只要到顶部继续上拉，就一定能取回较新照片。 */
+      if (delta > 8) {
+        autoUpReady.current = true;
+        if (node.scrollTop <= 2) void load("up");
+      }
+    };
+    const wheel = (event: WheelEvent) => {
+      if (event.deltaY >= 0 || scrubbing.current) return;
+      autoUpReady.current = true;
+      if (node.scrollTop <= 2) void load("up");
+    };
+    const key = (event: KeyboardEvent) => {
+      if (!["ArrowUp", "PageUp", "Home"].includes(event.key)) return;
+      autoUpReady.current = true;
+      if (node.scrollTop <= 2) void load("up");
+    };
+    node.addEventListener("touchstart", touchStart, { passive: true });
+    node.addEventListener("touchmove", touchMove, { passive: true });
+    node.addEventListener("wheel", wheel, { passive: true });
+    node.addEventListener("keydown", key);
+    return () => {
+      node.removeEventListener("touchstart", touchStart);
+      node.removeEventListener("touchmove", touchMove);
+      node.removeEventListener("wheel", wheel);
+      node.removeEventListener("keydown", key);
+    };
+  }, [load, moreUp]);
+
   const started = useRef(false);
 
   useEffect(() => {
@@ -506,6 +685,7 @@ export default function Album({
     })();
     return () => {
       disposed = true;
+      activeRequest.current?.abort();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active]);
@@ -520,7 +700,8 @@ export default function Album({
         for (const entry of entries) {
           if (!entry.isIntersecting) continue;
           if (entry.target === down && moreDown) void load("down");
-          if (entry.target === up && moreUp) void load("up");
+          if (entry.target === up && moreUp && autoUpReady.current)
+            void load("up");
         }
       },
       { root: scroller.current, rootMargin: "600px" },
@@ -535,8 +716,9 @@ export default function Album({
     if (!onRegisterBack) return;
     onRegisterBack(() => {
       if (
-        (window as unknown as { __fdMediaViewerBack?: () => boolean })
-          .__fdMediaViewerBack?.()
+        (
+          window as unknown as { __fdMediaViewerBack?: () => boolean }
+        ).__fdMediaViewerBack?.()
       )
         return true;
       if (viewing) {
@@ -611,7 +793,10 @@ export default function Album({
 
   /** 年份分组：[{ year, count, months }] */
   const years = useMemo(() => {
-    const map = new Map<string, { year: string; count: number; months: AlbumMonth[] }>();
+    const map = new Map<
+      string,
+      { year: string; count: number; months: AlbumMonth[] }
+    >();
     for (const item of months) {
       const year = item.month.slice(0, 4);
       let bucket = map.get(year);
@@ -637,13 +822,28 @@ export default function Album({
   const scrollToMonth = useCallback((month: string) => {
     const node = scroller.current;
     if (!node || !month) return false;
-    const el = node.querySelector<HTMLElement>(`section[data-date^="${month}"]`);
+    const el = node.querySelector<HTMLElement>(
+      `section[data-date^="${month}"]`,
+    );
     if (!el) return false;
     const delta =
       el.getBoundingClientRect().top - node.getBoundingClientRect().top;
     if (delta) node.scrollTop += delta + 2;
     return true;
   }, []);
+
+  const updateScrubText = useCallback(
+    (info: { title: string; sub: string }) => {
+      const node = scrubText.current;
+      if (!node) return;
+      /* 拖动帧只改两个文本节点，不让 300～4000 张图跟着 React 重渲染 */
+      if (node.querySelector("b")?.textContent !== info.title)
+        node.querySelector("b")!.textContent = info.title;
+      if (node.querySelector("i")?.textContent !== info.sub)
+        node.querySelector("i")!.textContent = info.sub;
+    },
+    [],
+  );
 
   const applyScrub = useCallback(
     (clientY: number) => {
@@ -661,7 +861,7 @@ export default function Album({
         if (node)
           node.scrollTop =
             ratio * Math.max(0, node.scrollHeight - node.clientHeight);
-        setScrubInfo({ title: "按位置浏览", sub: "" });
+        updateScrubText({ title: "按位置浏览", sub: "" });
         return;
       }
 
@@ -669,51 +869,74 @@ export default function Album({
       const month = scale.months[at]?.month || "";
       const found = scrollToMonth(month);
       const exact = found
-        ? exactDateLabel(groups.find((g) => g.date.startsWith(month))?.date || "")
+        ? exactDateLabel(
+            windowRef.current.find((g) => g.date.startsWith(month))?.date || "",
+          )
         : "";
-      setScrubInfo(scrubLabel(scale, at, exact));
-      /* 目标月不在已加载窗口：复用年月跳转那一套游标加载 */
-      if (!found && month && month !== scrubMonth.current && !busy.current) {
+      updateScrubText(scrubLabel(scale, at, exact));
+      /* 目标月不在已加载窗口：load 会取消旧目标，只保留最新一个 */
+      if (!found && month && month !== scrubMonth.current) {
         scrubMonth.current = month;
         void load("reset", month).finally(() => {
           if (scrubbing.current) applyScrub(scrubPoint.current.y);
         });
       }
     },
-    [groups, load, scale, scrollToMonth, updateThumb],
+    [load, scale, scrollToMonth, updateScrubText, updateThumb],
   );
 
-  /* 拖动期间监听 window 而不是用 setPointerCapture：
-     capture 在 WebView 里偶尔不释放，后续点图块会被滑块吞掉 */
+  const finishScrub = useCallback(() => {
+    scrubbing.current = false;
+    scrubMonth.current = "";
+    if (scrubRaf.current) cancelAnimationFrame(scrubRaf.current);
+    scrubRaf.current = 0;
+    setScrubbingUI(false);
+    setScrubInfo(null);
+    const month = queuedJump.current || activeAt.current;
+    if (month) {
+      const index = scale.months.findIndex((item) => item.month === month);
+      if (index >= 0) updateThumb(ratioAtMonth(scale, index));
+    } else updateThumb();
+  }, [scale, updateThumb]);
+
+  /* 监听 window，并合并到每帧最多一次：手指划出轨道、跨多个月也不中断。
+     不使用 setPointerCapture，避开部分 WebView 抬起后仍吞图块点击的问题。 */
   useEffect(() => {
     if (!scrubbingUI) return;
     const move = (event: PointerEvent) => {
       scrubPoint.current = { x: event.clientX, y: event.clientY };
-      applyScrub(event.clientY);
-    };
-    const up = () => {
-      scrubbing.current = false;
-      scrubMonth.current = "";
-      setScrubbingUI(false);
-      setScrubInfo(null);
-      updateThumb();
+      if (scrubRaf.current) return;
+      scrubRaf.current = requestAnimationFrame(() => {
+        scrubRaf.current = 0;
+        if (scrubbing.current) applyScrub(scrubPoint.current.y);
+      });
     };
     window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", up);
-    window.addEventListener("pointercancel", up);
+    window.addEventListener("pointerup", finishScrub);
+    window.addEventListener("pointercancel", finishScrub);
     return () => {
       window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", up);
-      window.removeEventListener("pointercancel", up);
+      window.removeEventListener("pointerup", finishScrub);
+      window.removeEventListener("pointercancel", finishScrub);
+      if (scrubRaf.current) cancelAnimationFrame(scrubRaf.current);
+      scrubRaf.current = 0;
     };
-  }, [scrubbingUI, applyScrub, updateThumb]);
+  }, [scrubbingUI, applyScrub, finishScrub]);
 
   const onScrubDown = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (
+      !event.isPrimary ||
+      (event.pointerType === "mouse" && event.button !== 0)
+    )
+      return;
+    event.preventDefault();
     event.stopPropagation();
     scrubbing.current = true;
     scrubPoint.current = { x: event.clientX, y: event.clientY };
     setScrubbingUI(true);
+    setScrubInfo({ title: "", sub: "" });
     applyScrub(event.clientY);
+    navigator.vibrate?.(8);
   };
 
   const openPicker = () => {
@@ -752,8 +975,12 @@ export default function Album({
           aria-label="选择年月"
           onClick={openPicker}
         >
-          <b>相册 <ChevronDown size={13} /></b>
-          <span>{total ? `${total.toLocaleString("zh-CN")} 项` : "按拍摄时间"}</span>
+          <b>
+            相册 <ChevronDown size={13} />
+          </b>
+          <span>
+            {total ? `${total.toLocaleString("zh-CN")} 项` : "按拍摄时间"}
+          </span>
         </button>
         <div className="album-top-actions">
           {admin && onOpenSettings && (
@@ -777,7 +1004,7 @@ export default function Album({
         </div>
       </header>
 
-      <div className="album-scroll" ref={scroller}>
+      <div className="album-scroll" ref={scroller} tabIndex={-1}>
         <div ref={topSentinel} className="album-edge" />
         {groups.map((group) => (
           <section key={group.date} data-date={group.date}>
@@ -785,7 +1012,10 @@ export default function Album({
               {dateLabel(group.date)}
               <i>{group.items.length}</i>
             </h3>
-            <div className="album-grid" style={{ "--cols": cols } as React.CSSProperties}>
+            <div
+              className="album-grid"
+              style={{ "--cols": cols } as React.CSSProperties}
+            >
               {group.items.map((item) => (
                 <button
                   key={item.path}
@@ -851,19 +1081,52 @@ export default function Album({
       {total > 0 && (
         <div
           ref={scrubBar}
-          className={`album-scrub${scrubInfo ? " active" : ""}`}
+          className={`album-scrub${scrubbingUI ? " active" : ""}`}
+          role="slider"
+          tabIndex={0}
           aria-label="按日期快速定位"
+          aria-orientation="vertical"
+          aria-valuemin={0}
+          aria-valuemax={Math.max(0, months.length - 1)}
+          aria-valuenow={Math.max(
+            0,
+            months.findIndex((item) => item.month === currentMonth),
+          )}
+          aria-valuetext={scrubInfo?.title || currentMonth}
           onPointerDown={onScrubDown}
+          onKeyDown={(event) => {
+            const current = Math.max(
+              0,
+              months.findIndex((item) => item.month === currentMonth),
+            );
+            let next = current;
+            if (["ArrowUp", "ArrowLeft"].includes(event.key)) next--;
+            else if (["ArrowDown", "ArrowRight"].includes(event.key)) next++;
+            else if (event.key === "Home") next = 0;
+            else if (event.key === "End") next = months.length - 1;
+            else return;
+            event.preventDefault();
+            next = Math.min(months.length - 1, Math.max(0, next));
+            const rect = event.currentTarget.getBoundingClientRect();
+            scrubbing.current = true;
+            setScrubbingUI(true);
+            setScrubInfo({ title: "", sub: "" });
+            applyScrub(rect.top + ratioAtMonth(scale, next) * rect.height);
+          }}
+          onKeyUp={finishScrub}
+          onBlur={() => {
+            if (scrubbing.current) finishScrub();
+          }}
           onTouchStart={(event) => event.stopPropagation()}
         >
           <div className="album-scrub-track" />
           <div className="album-scrub-thumb" />
-          {scrubInfo && (
-            <div className="album-scrub-bubble">
-              <b>{scrubInfo.title}</b>
-              {scrubInfo.sub && <i>{scrubInfo.sub}</i>}
-            </div>
-          )}
+        </div>
+      )}
+      {scrubbingUI && (
+        <div className="album-scrub-bubble" ref={scrubText} role="status">
+          <b />
+          <i />
         </div>
       )}
 
@@ -893,49 +1156,54 @@ export default function Album({
               setJumping(false);
             }}
           >
-          <div className="album-sheet" onPointerDown={(e) => e.stopPropagation()}>
-            <header>
-              <b>跳到某个月</b>
-              <button aria-label="关闭" onClick={() => setJumping(false)}>
-                <X size={18} />
-              </button>
-            </header>
-            <div className="album-cols">
-              <span>每行</span>
-              {[3, 4, 5, 6].map((n) => (
-                <button
-                  key={n}
-                  className={cols === n ? "on" : ""}
-                  onClick={() => applyCols(n)}
-                >
-                  {n}
+            <div
+              className="album-sheet"
+              onPointerDown={(e) => e.stopPropagation()}
+            >
+              <header>
+                <b>跳到某个月</b>
+                <button aria-label="关闭" onClick={() => setJumping(false)}>
+                  <X size={18} />
                 </button>
-              ))}
-              {range && <i>{range}</i>}
+              </header>
+              <div className="album-cols">
+                <span>每行</span>
+                {[3, 4, 5, 6].map((n) => (
+                  <button
+                    key={n}
+                    className={cols === n ? "on" : ""}
+                    onClick={() => applyCols(n)}
+                  >
+                    {n}
+                  </button>
+                ))}
+                {range && <i>{range}</i>}
+              </div>
+              <div className="album-sheet-body">
+                {years.length === 0 && (
+                  <p className="album-hint">正在统计月份…</p>
+                )}
+                {years.map((year) => (
+                  <section key={year.year}>
+                    <h4>
+                      {year.year} 年
+                      <i>{year.count.toLocaleString("zh-CN")} 张</i>
+                    </h4>
+                    <div className="album-months">
+                      {year.months.map((item) => (
+                        <button
+                          key={item.month}
+                          className={item.month === currentMonth ? "on" : ""}
+                          onClick={() => jump(item.month)}
+                        >
+                          {Number(item.month.slice(5))} 月<i>{item.count}</i>
+                        </button>
+                      ))}
+                    </div>
+                  </section>
+                ))}
+              </div>
             </div>
-            <div className="album-sheet-body">
-              {years.length === 0 && <p className="album-hint">正在统计月份…</p>}
-              {years.map((year) => (
-                <section key={year.year}>
-                  <h4>
-                    {year.year} 年<i>{year.count.toLocaleString("zh-CN")} 张</i>
-                  </h4>
-                  <div className="album-months">
-                    {year.months.map((item) => (
-                      <button
-                        key={item.month}
-                        className={item.month === currentMonth ? "on" : ""}
-                        onClick={() => jump(item.month)}
-                      >
-                        {Number(item.month.slice(5))} 月
-                        <i>{item.count}</i>
-                      </button>
-                    ))}
-                  </div>
-                </section>
-              ))}
-            </div>
-          </div>
           </div>,
           document.body,
         )}

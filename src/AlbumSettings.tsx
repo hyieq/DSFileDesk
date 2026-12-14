@@ -43,7 +43,10 @@ export default function AlbumSettings({ onClose }: { onClose?: () => void }) {
 
   const refresh = useCallback(async () => {
     try {
-      const [state, current] = await Promise.all([albumStatus(), albumConfig()]);
+      const [state, current] = await Promise.all([
+        albumStatus(),
+        albumConfig(),
+      ]);
       setStatus(state);
       setConfig(current);
     } catch (error) {
@@ -113,8 +116,11 @@ export default function AlbumSettings({ onClose }: { onClose?: () => void }) {
       await refresh();
       if (!state) return setMessage("扫描仍在进行，完成后再点预生成");
       if (state.scan.skipped.length)
-        setMessage(`扫描完成，${state.scan.skipped.length} 个目录不可访问已跳过`);
-      else setMessage(`扫描完成，共 ${state.indexed.toLocaleString("zh-CN")} 项`);
+        setMessage(
+          `扫描完成，${state.scan.skipped.length} 个目录不可访问已跳过`,
+        );
+      else
+        setMessage(`扫描完成，共 ${state.indexed.toLocaleString("zh-CN")} 项`);
       if (!state.generate.running && state.indexed) {
         await albumGenerate();
         await refresh();
@@ -130,8 +136,18 @@ export default function AlbumSettings({ onClose }: { onClose?: () => void }) {
   const roots = config?.roots || [];
   const scan = status?.scan;
   const gen = status?.generate;
-  const genProcessed = (gen?.done || 0) + (gen?.cached || 0) + (gen?.failed || 0);
-  const genTotal = gen?.total || 0;
+  /* 旧后端按两档缓存计数；平滑升级时也能按媒体数正确显示，无需重启正在跑的任务。 */
+  const legacyCacheTasks = !!gen?.running && gen.unit !== "media";
+  const genUnitDivisor = legacyCacheTasks ? 2 : 1;
+  const genProcessed = Math.min(
+    gen?.total || 0,
+    Math.round(
+      ((gen?.done || 0) + (gen?.cached || 0) + (gen?.failed || 0)) /
+        genUnitDivisor,
+    ),
+  );
+  const genTotal = (gen?.total || 0) / genUnitDivisor;
+  const genFailed = Math.round((gen?.failed || 0) / genUnitDivisor);
 
   return (
     <div className="album-settings">
@@ -208,8 +224,8 @@ export default function AlbumSettings({ onClose }: { onClose?: () => void }) {
           浏览目录（推荐）
         </button>
         <p className="album-hint">
-          路径从服务端挂载根算起：容器里的 <code>/mnt/LanqiaoGallery</code> 要写成{" "}
-          <code>/LanqiaoGallery</code>。
+          路径从服务端挂载根算起：容器里的 <code>/mnt/LanqiaoGallery</code>{" "}
+          要写成 <code>/LanqiaoGallery</code>。
         </p>
 
         <label className="album-switch">
@@ -301,12 +317,20 @@ export default function AlbumSettings({ onClose }: { onClose?: () => void }) {
           <div className="album-progress">
             <LoaderCircle className="spin" size={15} />
             <span>
-              预生成 {genProcessed} / {genTotal}
-              {gen.failed ? ` · 失败 ${gen.failed}` : ""}
+              预生成 {genProcessed.toLocaleString("zh-CN")} /{" "}
+              {genTotal.toLocaleString("zh-CN")} 项
+              {genFailed ? ` · 失败 ${genFailed}` : ""}
             </span>
-            <i style={{ width: `${genTotal ? (genProcessed / genTotal) * 100 : 0}%` }} />
+            <i
+              style={{
+                width: `${genTotal ? (genProcessed / genTotal) * 100 : 0}%`,
+              }}
+            />
           </div>
         )}
+        <p className="album-hint">
+          每项生成缩略图和 2K 预览，进度按照片/视频计数，不重复计算两档缓存。
+        </p>
         {gen?.stopped === "quota" && (
           <p className="album-warn">缓存已到容量上限，预生成自动停止。</p>
         )}
@@ -322,10 +346,15 @@ export default function AlbumSettings({ onClose }: { onClose?: () => void }) {
           {gen?.running ? (
             <button
               disabled={busy}
-              onClick={() => void run(() => albumPause(true), "已暂停")}
+              onClick={() =>
+                void run(
+                  () => albumPause(!gen.paused),
+                  gen.paused ? "预生成将继续，已有缓存不会重做" : "已暂停",
+                )
+              }
             >
-              <Pause size={16} />
-              暂停预生成
+              {gen.paused ? <Play size={16} /> : <Pause size={16} />}
+              {gen.paused ? "继续预生成" : "暂停预生成"}
             </button>
           ) : (
             <button

@@ -89,7 +89,11 @@ check("没有误报删除", result.removed === 0, `removed=${result.removed}`);
 await fsp.rename(photos + "-offline", photos);
 await fsp.rename(other + "-offline", other);
 result = await album.scan();
-check("卷挂回后恢复正常", album.status().indexed === 5, `indexed=${album.status().indexed}`);
+check(
+  "卷挂回后恢复正常",
+  album.status().indexed === 5,
+  `indexed=${album.status().indexed}`,
+);
 check("恢复后用缓存不重复读", result.added === 0, `added=${result.added}`);
 
 /* 5. 真删文件：这次应该被清掉 */
@@ -105,22 +109,63 @@ check(
 const photo1 = await album.photo("/Photos/broken.arw", 400);
 check("坏 RAW 取图返回空", photo1 === null);
 const after1 = album.status();
-check("失败被记住", after1.unsupported.count >= 1, `${after1.unsupported.count}`);
+check(
+  "失败被记住",
+  after1.unsupported.count >= 1,
+  `${after1.unsupported.count}`,
+);
 
 /* 第二次不该再打日志/再解码，直接空且计数不变 */
 const photo2 = await album.photo("/Photos/broken.arw", 400);
 const after2 = album.status();
-check("第二次直接走记忆", photo2 === null && after2.unsupported.count === after1.unsupported.count);
+check(
+  "第二次直接走记忆",
+  photo2 === null && after2.unsupported.count === after1.unsupported.count,
+);
 
 /* 7. 正常图能出缩略图 */
 const okPhoto = await album.photo("/Photos/a.jpg", 400);
 check("正常图能出缩略图", !!okPhoto && fs.existsSync(okPhoto.file));
 
-/* 8. 清缓存会重置失败记忆 */
+/* 8. 预生成按媒体计数：4 项（含 1 个坏 RAW）不能显示成 8 张 */
+const waitGenerate = async () => {
+  for (let i = 0; i < 600 && album.status().generate.running; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  const state = album.status().generate;
+  if (state.running) throw new Error("预生成测试超时");
+  return state;
+};
+album.generate();
+const generated = await waitGenerate();
+check(
+  "预生成总数按媒体文件计算",
+  generated.total === 4,
+  JSON.stringify(generated),
+);
+check(
+  "首次生成、失败都按媒体计一次",
+  generated.done === 3 && generated.cached === 0 && generated.failed === 1,
+  `done=${generated.done} cached=${generated.cached} failed=${generated.failed}`,
+);
+const preview = await album.photo("/Photos/a.jpg", 2048);
+check("两档预览仍然真实生成", !!preview && fs.existsSync(preview.file));
+album.generate();
+const regenerated = await waitGenerate();
+check(
+  "第二轮缓存命中仍不超过媒体总数",
+  regenerated.total === 4 &&
+    regenerated.done === 0 &&
+    regenerated.cached === 3 &&
+    regenerated.failed === 1,
+  JSON.stringify(regenerated),
+);
+
+/* 9. 清缓存会重置失败记忆 */
 await album.clearCache();
 check("清缓存重置失败记忆", album.status().unsupported.count === 0);
 
-/* 9. 配置校验 */
+/* 10. 配置校验 */
 try {
   await album.setConfig({ roots: ["relative/path"] });
   check("拒绝相对路径", false);

@@ -9,7 +9,7 @@
     "build": "tsc -b && vite build",
     "tauri": "tauri",
     "test": "vitest run",
-    "test:album": "node scripts/test-album-timeline.mjs && node scripts/test-album-scan.mjs",
+    "test:album": "node scripts/test-album-timeline.mjs && node scripts/test-album-scan.mjs && node --experimental-strip-types scripts/test-album-gestures.mjs",
     "test:gestures": "node --experimental-strip-types scripts/test-photo-gestures.mjs",
     "bench:album": "node scripts/bench-album.mjs 30000"
   },

@@ -64,8 +64,11 @@ export type AlbumStatus = {
   generate: {
     running: boolean;
     paused: boolean;
+    /** 旧后端没有此字段，表示按缩略图/预览两个缓存任务计数。 */
+    unit?: "media";
     startedAt: number;
     finishedAt: number;
+    /** 以下计数均按媒体文件计；每项包含缩略图与 2K 预览两档缓存。 */
     total: number;
     done: number;
     cached: number;
@@ -73,7 +76,12 @@ export type AlbumStatus = {
     current: string;
     stopped: string;
   };
-  cache: { bytes: number; maxBytes: number; thumbBytes: number; previewBytes: number };
+  cache: {
+    bytes: number;
+    maxBytes: number;
+    thumbBytes: number;
+    previewBytes: number;
+  };
   unsupported: {
     count: number;
     samples: { path: string; reason: string }[];
@@ -118,13 +126,19 @@ export function albumStatus() {
 }
 
 export function albumTimeline(
-  options: { before?: string; after?: string; at?: string; limit?: number } = {},
+  options: {
+    before?: string;
+    after?: string;
+    at?: string;
+    limit?: number;
+  } = {},
+  signal?: AbortSignal,
 ) {
   const query = new URLSearchParams({ limit: String(options.limit ?? 300) });
   if (options.before) query.set("before", options.before);
   if (options.after) query.set("after", options.after);
   if (options.at) query.set("at", options.at);
-  return call<AlbumTimeline>(`/api/album/timeline?${query}`);
+  return call<AlbumTimeline>(`/api/album/timeline?${query}`, { signal });
 }
 
 export function albumMonths() {

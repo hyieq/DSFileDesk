@@ -12,7 +12,14 @@
  * 缩放/平移的数学在 photoGestures.ts，全屏桥在 fullscreen.ts。
  */
 import { createPortal } from "react-dom";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   ChevronLeft,
   ChevronRight,
@@ -22,7 +29,8 @@ import {
   Maximize,
   Pause,
   Play,
-  RotateCw,
+  RectangleHorizontal,
+  RectangleVertical,
   X,
 } from "lucide-react";
 import {
@@ -46,8 +54,12 @@ import type { AlbumItem } from "./albumApi";
 
 const TAP_MAX_MS = 260;
 const TAP_MAX_MOVE = 12;
-const DOUBLE_TAP_MS = 340;
+const DOUBLE_TAP_MS = 300;
 const DOUBLE_TAP_DISTANCE = 44;
+/** 单击要等这么久才执行，给双击留判定窗口 */
+const TAP_CHROME_DELAY = 230;
+/** 翻页收尾动画时长，要和 CSS 里的 transition 一致 */
+const PAGER_ANIM_MS = 260;
 
 export type MediaKind = "image" | "video";
 
@@ -130,9 +142,10 @@ export default function MediaViewer({
   const [chrome, setChrome] = useState(!mobile);
   const [transform, setTransform] = useState<Transform>(IDENTITY);
   const [natural, setNatural] = useState({ width: 0, height: 0 });
-  /** 已加载到的档位：preview → original */
-  const [quality, setQuality] = useState<"preview" | "original">("preview");
-  const [loading, setLoading] = useState(true);
+  /** 原图状态属于某一张照片，不能在新索引的渲染里沿用上一张的 original。 */
+  const [originalPath, setOriginalPath] = useState("");
+  /** 按 URL 记录完成状态，避免缓存图片的 load 与换图 effect 竞态。 */
+  const [loadedSrc, setLoadedSrc] = useState("");
   const [error, setError] = useState("");
   const [videoPlaying, setVideoPlaying] = useState(false);
   const [videoProgress, setVideoProgress] = useState({ now: 0, total: 0 });
@@ -142,15 +155,19 @@ export default function MediaViewer({
   const [showInfo, setShowInfo] = useState(false);
   /** 跟手翻页位移：ref 存真值，state 只负责渲染 */
   const [pager, setPager] = useState(0);
+  /** 轨道是否走过渡动画。跟手拖动时必须关掉，收尾时打开 */
+  const [trackAnim, setTrackAnim] = useState(false);
+  /** 图片 transform 是否走过渡。同样只在收尾时打开 */
+  const [imgAnim, setImgAnim] = useState(true);
 
   const stage = useRef<HTMLDivElement>(null);
   const video = useRef<HTMLVideoElement>(null);
   const release = useRef<(() => void) | null>(null);
   const pagerRef = useRef(0);
-  /** 翻页完成那一帧必须关掉过渡，否则图片会先滑回去再换张 */
-  const noTransitionUntil = useRef(0);
   const tapRef = useRef<{ at: number; x: number; y: number } | null>(null);
   const tapTimer = useRef(0);
+  /** 手指按下时的触点，用来判「这一下算不算点击」 */
+  const tapOrigin = useRef<{ x: number; y: number; at: number } | null>(null);
   const gesture = useRef<{
     mode: "none" | "pan" | "pinch" | "pager";
     startX: number;
@@ -191,6 +208,14 @@ export default function MediaViewer({
   const prev = items[index - 1];
   const next = items[index + 1];
   const isVideo = item?.kind === "video";
+  const quality = item && originalPath === item.path ? "original" : "preview";
+  const imageSrc = item
+    ? quality === "original"
+      ? originalUrl(item)
+      : previewUrl(item, 2048, source)
+    : "";
+  const currentImage = useRef<HTMLImageElement>(null);
+  const loading = !!imageSrc && loadedSrc !== imageSrc && !error;
 
   /* ---------------------------------------------------------------- 生命周期 */
 
@@ -221,16 +246,28 @@ export default function MediaViewer({
     };
   }, []);
 
-  /* 每次换图都复位：缩放、原图状态、错误、加载中 */
+  /* 每次换图都复位；质量按 item.path 派生，避免先发新图原图再由 effect 恢复预览。 */
   useEffect(() => {
     setTransform(IDENTITY);
     setNatural({ width: 0, height: 0 });
-    setQuality("preview");
-    setLoading(true);
     setError("");
     setShowInfo(false);
     setVideoProgress({ now: 0, total: 0 });
   }, [index]);
+
+  /* 布局阶段同步接住已完成的缓存图片；不能在 ref 回调里 setState，
+     否则 React 每次提交都执行回调，容易形成无限更新。 */
+  useLayoutEffect(() => {
+    const node = currentImage.current;
+    if (
+      node?.complete &&
+      node.naturalWidth > 0 &&
+      node.getAttribute("src") === imageSrc
+    ) {
+      setLoadedSrc(imageSrc);
+      setNatural({ width: node.naturalWidth, height: node.naturalHeight });
+    }
+  }, [imageSrc]);
 
   /* 提示自动消失 */
   useEffect(() => {
@@ -262,6 +299,7 @@ export default function MediaViewer({
       if (tapTimer.current) window.clearTimeout(tapTimer.current);
       tapTimer.current = 0;
       tapRef.current = null;
+      tapOrigin.current = null;
     },
     [],
   );
@@ -319,14 +357,42 @@ export default function MediaViewer({
     else node.pause();
   }, []);
 
-  const rotate = useCallback(() => {
-    setTransform((t) => ({
-      ...t,
-      rotate: (t.rotate + 90) % 360,
-      x: 0,
-      y: 0,
-    }));
-  }, []);
+  /**
+   * 横竖屏切换（铺满 / 完整）。
+   *
+   * 不旋转画面，只在两种显示方式之间切：
+   *   - 竖屏（默认）：完整显示整张照片，留黑边也不裁切
+   *   - 横屏：放大到铺满整个屏幕，可能裁掉边缘
+   * 切到铺满时按 contain 的实际显示比例算出刚好盖满屏幕的倍率，
+   * 并用 clampPan 收一次边界，避免放大后立刻被拖出空白。
+   */
+  const toggleOrientation = useCallback(() => {
+    setTransform((t) => {
+      if (t.scale > 1.02) return { ...IDENTITY, rotate: t.rotate };
+      const box = stageSize();
+      if (!natural.width || !natural.height || !box.width || !box.height)
+        return { ...IDENTITY, rotate: t.rotate };
+      /* 1 倍时 contain 的显示尺寸，铺满需要在此基础上再放大 */
+      const fit = Math.min(
+        box.width / natural.width,
+        box.height / natural.height,
+        1,
+      );
+      const cover = Math.max(
+        box.width / (natural.width * fit),
+        box.height / (natural.height * fit),
+      );
+      /* 最多放大到原图像素本身：1×1 这类小图铺满只会糊成一团，
+         正常大图（6000px）远达不到这个上限，不受影响。 */
+      const limited = Math.min(cover, 1 / fit);
+      if (limited <= 1.02) return { ...IDENTITY, rotate: t.rotate };
+      return clampPan(
+        { ...IDENTITY, scale: clampScale(limited), rotate: t.rotate },
+        box,
+        natural,
+      );
+    });
+  }, [natural]);
 
   /* ---------------------------------------------------------------- 手势 */
 
@@ -360,24 +426,28 @@ export default function MediaViewer({
   };
 
   /**
-   * 单击切 UI，双击缩放。双击要吃掉单击，所以单击延后 260ms 执行；
-   * 这也是原生相册的手感 —— 单击不会"闪一下"再被双击撤销。
+   * 单击切 UI，双击缩放。
+   *
+   * 之前的写法把「是否点击」绑在手的移动/多指状态上，只要捏合过一次
+   * 或从放大态翻过页，之后所有点击都会被判成多指操作 —— 表现就是
+   * 「点了没反应，不知道什么时候能点成功」。现在只用一个独立判据：
+   * 按下到抬起位移很小、没出现第二根手指、时长合理，就是一次点击。
    */
   const registerTap = (point: { x: number; y: number }) => {
     const now = Date.now();
-    /* 先记住上一次点击再清定时器：cancelTap 会连 tapRef 一起清掉，
-       那样双击永远判定不出来 */
     const last = tapRef.current;
     if (tapTimer.current) {
       window.clearTimeout(tapTimer.current);
       tapTimer.current = 0;
     }
+    /* 双击：撤销待执行的单击，只缩放 */
     if (
       last &&
       now - last.at < DOUBLE_TAP_MS &&
       Math.hypot(point.x - last.x, point.y - last.y) < DOUBLE_TAP_DISTANCE
     ) {
       tapRef.current = null;
+      setImgAnim(true);
       setTransform((t) => toggleZoom(t, point.x, point.y));
       return;
     }
@@ -386,7 +456,22 @@ export default function MediaViewer({
       tapTimer.current = 0;
       tapRef.current = null;
       setChrome((value) => !value);
-    }, 260);
+    }, TAP_CHROME_DELAY);
+  };
+
+  /** 这一下抬手算不算点击：位移小、没多指、时间不长 */
+  const isTapRelease = (event: React.TouchEvent, multiSeen: boolean) => {
+    const origin = tapOrigin.current;
+    if (!origin || multiSeen || event.touches.length > 0) return null;
+    const touch = event.changedTouches[0];
+    if (!touch) return null;
+    const moved = Math.hypot(
+      touch.clientX - origin.x,
+      touch.clientY - origin.y,
+    );
+    if (moved > TAP_MAX_MOVE) return null;
+    if (Date.now() - origin.at > TAP_MAX_MS * 2) return null;
+    return localPoint(touch.clientX, touch.clientY);
   };
 
   const onTouchStart = (event: React.TouchEvent) => {
@@ -396,10 +481,22 @@ export default function MediaViewer({
     g.startAt = Date.now();
     g.moved = false;
     g.velocity = 0;
+    /* 每一轮手势都重新判：多指标记绝不能跨手势残留，否则点一次就废了 */
+    g.multi = false;
+    if (touches.length === 1) {
+      tapOrigin.current = {
+        x: touches[0].clientX,
+        y: touches[0].clientY,
+        at: Date.now(),
+      };
+    } else {
+      tapOrigin.current = null;
+    }
 
     if (touches.length >= 2) {
       /* 双指：锁定为缩放，绝不翻页。第二根手指落下时取消待执行的单击 */
       g.multi = true;
+      tapOrigin.current = null;
       cancelTap();
       const a = localPoint(touches[0].clientX, touches[0].clientY);
       const b = localPoint(touches[1].clientX, touches[1].clientY);
@@ -451,6 +548,7 @@ export default function MediaViewer({
       const now = distance(a, b);
       if (!g.startDist) return;
       g.moved = true;
+      setImgAnim(false);
       const ratio = now / g.startDist;
       const scale = clampScale(g.startScale * ratio);
       /* 手指中点也会移动，把这段位移一并算进平移，缩放才跟手 */
@@ -471,15 +569,11 @@ export default function MediaViewer({
     const dy = point.y - g.startY;
 
     if (g.mode === "pager") {
-      /* 只看 X：纵向拖动在 1 倍时完全不动 */
-      if (Math.abs(dx) > TAP_MAX_MOVE) {
-        g.moved = true;
-        cancelTap();
-      }
-      const size = stageSize();
+      /* 拖动过程中必须关掉过渡，否则跟手会拖出一段延迟 */
       setPagerValue(
-        clampPager(g.pagerBase + dx, size.width, !!prev, !!next),
+        clampPager(g.pagerBase + dx, stageSize().width, !!prev, !!next),
       );
+      setTrackAnim(false);
       const now = Date.now();
       const elapsed = now - g.lastT;
       if (elapsed > 0) g.velocity = (point.x - g.lastX) / elapsed;
@@ -499,9 +593,10 @@ export default function MediaViewer({
       const atEdge = Math.abs(nextTransform.x - rawX) > 1;
       if (atEdge && Math.abs(dx) > Math.abs(dy) * 1.2) {
         g.mode = "pager";
-        g.multi = true;
         cancelTap();
-        noTransitionUntil.current = Date.now() + 80;
+        tapOrigin.current = null;
+        setImgAnim(false);
+        setTrackAnim(false);
         setTransform({ ...IDENTITY, rotate: transform.rotate });
         /* pagerBase=0，令 dx' 从当前位移接着算，视觉上不跳 */
         g.pagerBase = 0;
@@ -510,6 +605,7 @@ export default function MediaViewer({
         return;
       }
       g.moved = true;
+      setImgAnim(false);
       setTransform(nextTransform);
     }
   };
@@ -523,7 +619,7 @@ export default function MediaViewer({
       event.changedTouches[0]?.clientY ?? 0,
     );
     const quickTap =
-      !g.moved && !g.multi && Date.now() - g.startAt < TAP_MAX_MS;
+      !g.moved && !g.multi && Date.now() - g.startAt < TAP_MAX_MS * 2;
 
     if (g.mode === "pinch") {
       if (remaining === 0) {
@@ -546,23 +642,46 @@ export default function MediaViewer({
       const dir = shouldPager(offset, 0, g.velocity);
       const hasTarget = dir < 0 ? !!prev : !!next;
       g.mode = "none";
+
       if (dir !== 0 && hasTarget) {
-        noTransitionUntil.current = Date.now() + 80;
-        setPagerValue(0);
-        step(dir);
+        /* 翻页：先把剩下的位移用动画滑完，动画结束再换图。
+           直接换索引会让照片「闪一下」就跳过去，非常生硬。 */
+        const width = stageSize().width || 1;
+        setTrackAnim(true);
+        setPagerValue(dir > 0 ? -width : width);
+        window.setTimeout(() => {
+          /* 换图那一帧关掉过渡：新轨道的起始位置必须立刻生效 */
+          setTrackAnim(false);
+          setPagerValue(0);
+          step(dir);
+        }, PAGER_ANIM_MS);
       } else {
         /* 不够翻页：带过渡滑回原位 */
-        setPagerValue(0);
-        if (quickTap) registerTap(point);
+        if (offset) {
+          setTrackAnim(true);
+          setPagerValue(0);
+          window.setTimeout(() => setTrackAnim(false), PAGER_ANIM_MS);
+        }
+        /* 1 倍下的轻点走的就是这个分支，必须在这里上报点击 */
+        if (quickTap) {
+          const tapped = isTapRelease(event, g.multi);
+          if (tapped) registerTap(tapped);
+        }
       }
       return;
     }
 
     if (g.mode === "pan") {
       g.mode = "none";
+      setImgAnim(true);
       setTransform((t) => settle(t, stageSize(), natural));
       if (quickTap) registerTap(point);
+      return;
     }
+
+    /* mode 已经是 none（单指轻点直接抬手）：任何倍率下都判一次单击 */
+    const tapped = isTapRelease(event, g.multi);
+    if (tapped) registerTap(tapped);
   };
 
   const onDoubleClick = (event: React.MouseEvent) => {
@@ -582,8 +701,8 @@ export default function MediaViewer({
 
   const onImageLoad = (event: React.SyntheticEvent<HTMLImageElement>) => {
     const node = event.currentTarget;
+    setLoadedSrc(node.getAttribute("src") || imageSrc);
     setNatural({ width: node.naturalWidth, height: node.naturalHeight });
-    setLoading(false);
     setTransform((t) =>
       clampPan(t, stageSize(), {
         width: node.naturalWidth,
@@ -593,22 +712,21 @@ export default function MediaViewer({
   };
 
   const openOriginal = () => {
-    if (quality === "original") return;
-    setQuality("original");
-    setLoading(true);
+    if (!item || originalPath === item.path) return;
+    setOriginalPath(item.path);
   };
 
   const sizeLabel = useMemo(() => {
     const parts = [`${index + 1} / ${items.length}`];
     const when = takenLabel(item?.takenAt);
     if (when) parts.push(when);
-    if (item?.width && item?.height) parts.push(`${item.width} × ${item.height}`);
+    if (item?.width && item?.height)
+      parts.push(`${item.width} × ${item.height}`);
     if (isVideo && item?.duration) parts.push(clock(item.duration));
     return parts.join(" · ");
   }, [index, items.length, item, isVideo]);
 
   const zoomed = transform.scale > 1.02;
-  const transitioning = Date.now() < noTransitionUntil.current;
   const details: [string, string][] = [
     ["文件名", item?.name || ""],
     ["拍摄时间", takenLabel(item?.takenAt) || "未知"],
@@ -670,7 +788,9 @@ export default function MediaViewer({
                 total: e.currentTarget.duration || 0,
               })
             }
-            onError={() => setError("这个视频格式浏览器播不了，可以下载后用本地播放器打开。")}
+            onError={() =>
+              setError("这个视频格式浏览器播不了，可以下载后用本地播放器打开。")
+            }
           />
         ) : error ? (
           <div className="mv-empty">
@@ -682,7 +802,9 @@ export default function MediaViewer({
             className="mv-track"
             style={{
               transform: `translate3d(calc(-33.3333% + ${pager}px), 0, 0)`,
-              transition: transitioning ? "none" : "transform 0.24s ease-out",
+              transition: trackAnim
+                ? `transform ${PAGER_ANIM_MS}ms cubic-bezier(0.22, 0.61, 0.36, 1)`
+                : "none",
             }}
           >
             <div className="mv-slot">
@@ -698,44 +820,20 @@ export default function MediaViewer({
             <div className="mv-slot">
               <img
                 key={item.path}
+                ref={currentImage}
                 className="mv-image"
-                src={
-                  quality === "original"
-                    ? originalUrl(item)
-                    : previewUrl(item, 2048, source)
-                }
+                src={imageSrc}
                 alt={item.name}
                 draggable={false}
                 style={{
                   transform: `translate(${transform.x}px, ${transform.y}px) scale(${transform.scale}) rotate(${transform.rotate}deg)`,
-                  transition:
-                    gesture.current.mode === "none" || transitioning
-                      ? "transform 0.22s ease-out"
-                      : "none",
+                  transition: imgAnim ? "transform 0.22s ease-out" : "none",
                 }}
-                onLoad={(event) => {
-                  const node = event.currentTarget;
-                  setNatural({
-                    width: node.naturalWidth,
-                    height: node.naturalHeight,
-                  });
-                  setLoading(false);
-                  setTransform((t) =>
-                    clampPan(
-                      t,
-                      stageSize(),
-                      {
-                        width: node.naturalWidth,
-                        height: node.naturalHeight,
-                      },
-                    ),
-                  );
-                }}
+                onLoad={onImageLoad}
                 onError={() => {
-                  setLoading(false);
                   if (quality === "original") {
                     /* 原图失败（RAW/HEIC 这类浏览器解不了）就退回预览，别把画面弄成空白 */
-                    setQuality("preview");
+                    setOriginalPath("");
                     return;
                   }
                   /* 预览也失败：服务端和浏览器都解不了。时间轴里还有别的图就跳下一张 */
@@ -747,7 +845,9 @@ export default function MediaViewer({
                     step(other > index ? 1 : -1);
                     return;
                   }
-                  setError("这个格式服务端和浏览器都解不了，可以下载后用本地应用打开。");
+                  setError(
+                    "这个格式服务端和浏览器都解不了，可以下载后用本地应用打开。",
+                  );
                 }}
               />
               {loading && (
@@ -790,7 +890,9 @@ export default function MediaViewer({
           <b>{item?.name || ""}</b>
           <span>{sizeLabel}</span>
         </div>
-        {zoomed && <span className="mv-zoom">{transform.scale.toFixed(1)}×</span>}
+        {zoomed && (
+          <span className="mv-zoom">{transform.scale.toFixed(1)}×</span>
+        )}
       </header>
 
       <footer className="mv-foot" onPointerDown={(e) => e.stopPropagation()}>
@@ -832,9 +934,17 @@ export default function MediaViewer({
             </button>
           )}
           {!isVideo && (
-            <button className="mv-tool" onClick={rotate}>
-              <RotateCw size={17} />
-              旋转
+            <button
+              className={`mv-tool${zoomed ? " on" : ""}`}
+              onClick={toggleOrientation}
+              aria-label={zoomed ? "切换为竖屏完整显示" : "切换为横屏铺满"}
+            >
+              {zoomed ? (
+                <RectangleVertical size={17} />
+              ) : (
+                <RectangleHorizontal size={17} />
+              )}
+              {zoomed ? "竖屏" : "横屏"}
             </button>
           )}
           {onDownload && (
@@ -846,10 +956,7 @@ export default function MediaViewer({
               下载
             </button>
           )}
-          <button
-            className="mv-tool"
-            onClick={() => setShowInfo(true)}
-          >
+          <button className="mv-tool" onClick={() => setShowInfo(true)}>
             <Info size={17} />
             详情
           </button>
@@ -870,7 +977,10 @@ export default function MediaViewer({
             >
               <header>
                 <b>详情</b>
-                <button aria-label="关闭详情" onClick={() => setShowInfo(false)}>
+                <button
+                  aria-label="关闭详情"
+                  onClick={() => setShowInfo(false)}
+                >
                   <X size={18} />
                 </button>
               </header>

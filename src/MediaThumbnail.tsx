@@ -107,8 +107,9 @@ function MediaThumbnail({
         return await loadImage(thumbUrl);
       } catch {
         if (!visibleRef.current) throw new Cancelled();
-        // 服务端缺少解码能力或格式特殊：视频退回浏览器抓帧，图片退回原图
-        return kind === "video" ? await videoFrame(rawUrl) : await loadImage(rawUrl);
+        /* 视频仍可走 Range 抓帧；图片只能显示失败占位，不能因缩略图失败偷偷下载原图。 */
+        if (kind !== "video") throw new Error("无法生成预览，可打开后主动查看原图");
+        return videoFrame(rawUrl);
       }
     })
       .then((src) => {

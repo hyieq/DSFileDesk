@@ -310,8 +310,14 @@ function sanitizeConfigSync(raw) {
       .map((value) => (value.length > 1 ? value.replace(/\/+$/, "") : value))
       .slice(0, MAX_ROOTS);
   }
-  if (typeof raw.includeVideo === "boolean") next.includeVideo = raw.includeVideo;
-  for (const key of ["thumbWidth", "previewWidth", "maxBytes", "autoScanHours"]) {
+  if (typeof raw.includeVideo === "boolean")
+    next.includeVideo = raw.includeVideo;
+  for (const key of [
+    "thumbWidth",
+    "previewWidth",
+    "maxBytes",
+    "autoScanHours",
+  ]) {
     if (raw[key] != null) next[key] = Number(raw[key]) || DEFAULT_CONFIG[key];
   }
   return next;
@@ -606,22 +612,30 @@ function rememberFailure(record, reason) {
 /**
  * 按时间倒序预生成（最近拍的先做，用户最可能先看）。
  * 生成走 thumbs.mjs 的全局并发闸门，和按需缩略图共享 CPU 预算。
+ *
+ * total/done/cached/failed 全部按媒体文件计数：每张虽然生成缩略图与
+ * 2K 预览两档缓存，设置页也不能把同一项当成两张照片重复计数。
  */
 export function generate() {
   if (state.gen.running) return state.gen;
   const started = Date.now();
-  state.gen = {
-    running: true,
-    paused: false,
-    startedAt: started,
-    finishedAt: 0,
-    total: sorted.length * 2,
-    done: 0,
-    cached: 0,
-    failed: 0,
-    current: "",
-    stopped: "",
-  };
+  /* 暂停后已结束的循环可以续跑；缓存与失败记忆仍在，不重新做已完成项。 */
+  const resuming = state.gen.paused && state.gen.startedAt > 0;
+  state.gen = resuming
+    ? { ...state.gen, running: true, paused: false, finishedAt: 0, stopped: "" }
+    : {
+        running: true,
+        paused: false,
+        unit: "media",
+        startedAt: started,
+        finishedAt: 0,
+        total: sorted.length,
+        done: 0,
+        cached: 0,
+        failed: 0,
+        current: "",
+        stopped: "",
+      };
 
   void (async () => {
     try {
@@ -633,16 +647,18 @@ export function generate() {
         }
         /* 之前就确定生成不出来的，别每轮重试，直接跳过并计入已处理 */
         if (failed.has(failureKey(record))) {
-          state.gen.failed += 2;
+          state.gen.failed++;
           continue;
         }
         let abs;
         try {
           abs = absOf(record.p);
         } catch {
-          state.gen.failed += 2;
+          state.gen.failed++;
           continue;
         }
+        let madeCount = 0;
+        let cachedCount = 0;
         let broke = "";
         for (const [width, root] of [
           [config.thumbWidth, thumbRoot()],
@@ -653,18 +669,22 @@ export function generate() {
           try {
             const made = await render(abs, width, root);
             if (!made) {
-              state.gen.failed++;
               broke = broke || "缩略图生成失败";
             } else if (made.cached) {
-              state.gen.cached++;
+              cachedCount++;
             } else {
-              state.gen.done++;
+              madeCount++;
               state.cacheBytes += await fileSize(made.file);
             }
           } catch (error) {
-            state.gen.failed++;
             broke = broke || String(error?.message || error);
           }
+        }
+        /* 一张媒体的两档处理完才算一项，失败数也按媒体而不是按档位算 */
+        if (!state.gen.paused) {
+          if (broke) state.gen.failed++;
+          else if (madeCount) state.gen.done++;
+          else if (cachedCount) state.gen.cached++;
         }
         /* 两档都拿不到才记成"这个文件不行"；只坏一档的还能再试 */
         if (broke && !state.gen.paused) rememberFailure(record, broke);

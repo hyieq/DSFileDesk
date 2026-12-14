@@ -135,6 +135,39 @@
   user-select: none;
   -webkit-tap-highlight-color: transparent;
 }
+.album-thumb {
+  position: absolute;
+  inset: 0;
+  display: block;
+  background: var(--surface-subtle);
+}
+.album-thumb.loading::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    105deg,
+    transparent 35%,
+    var(--selection) 50%,
+    transparent 65%
+  );
+  background-size: 240% 100%;
+  animation: album-shimmer 1.4s ease-in-out infinite;
+  pointer-events: none;
+}
+@keyframes album-shimmer {
+  from {
+    background-position: 150% 0;
+  }
+  to {
+    background-position: -50% 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .album-thumb.loading::after {
+    animation: none;
+  }
+}
 .album-tile img {
   width: 100%;
   height: 100%;
@@ -201,11 +234,19 @@
   background: var(--surface-subtle);
   color: var(--muted);
 }
+.album-fallback {
+  flex-direction: column;
+  gap: 4px;
+}
 .album-fallback i {
   font-style: normal;
   font-size: 12px;
   font-weight: 500;
   letter-spacing: 0.5px;
+}
+.album-fallback small {
+  font-size: 10px;
+  opacity: 0.65;
 }
 
 .album-more {
@@ -836,19 +877,23 @@
 }
 
 /* ---------------------------------------------------------- 右侧日期滑块
-   命中区只有滑块和细轨，不抢最右一列图块的点击；
-   气泡贴在滑块左侧，不压暗列表，最多遮住最右一列一小角。 */
+   轨道常驻，按住时展开宽的隐形命中区，手指从图块滑过来也不会中断。
+   气泡独立于手指的位置，放在屏幕中部偏左，避免整颗气泡被手挡住。 */
 .album-scrub {
   --thumb: 0%;
+  --hit-width: 16px;
   position: absolute;
   right: 0;
   top: calc(66px + env(safe-area-inset-top));
   bottom: calc(20px + env(safe-area-inset-bottom));
-  width: 16px;
+  width: var(--hit-width);
   z-index: 20;
   touch-action: none;
   opacity: 0.35;
   transition: opacity 0.18s ease;
+}
+.album-scrub.active {
+  --hit-width: 36px;
 }
 .album-scrub:hover,
 .album-scrub:active,
@@ -881,30 +926,43 @@
   right: 2px;
 }
 .album-scrub-bubble {
-  position: absolute;
-  right: 20px;
-  top: var(--thumb);
-  transform: translateY(-50%);
+  position: fixed;
+  left: 38%;
+  top: 46%;
+  transform: translate(-50%, -50%);
   display: flex;
   flex-direction: column;
-  align-items: flex-end;
-  gap: 1px;
-  max-width: 132px;
-  padding: 6px 10px;
-  border-radius: 9px;
+  align-items: center;
+  gap: 5px;
+  min-width: 144px;
+  max-width: min(240px, 68vw);
+  padding: 16px 20px;
+  border-radius: 16px;
   color: var(--surface);
   background: var(--text);
+  box-shadow: 0 8px 32px #00000026;
   white-space: nowrap;
   pointer-events: none;
 }
 .album-scrub-bubble b {
-  font-size: 12px;
-  font-weight: 500;
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: 0.2px;
 }
 .album-scrub-bubble i {
-  font-size: 11px;
+  font-size: 13px;
   font-style: normal;
   opacity: 0.72;
+}
+@media (min-width: 761px) {
+  .album-scrub-bubble {
+    left: 50%;
+    min-width: 132px;
+    padding: 12px 18px;
+  }
+  .album-scrub-bubble b {
+    font-size: 18px;
+  }
 }
 
 /* ---------------------------------------------------------- 面板内列数兜底 */
