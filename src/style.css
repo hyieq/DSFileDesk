@@ -610,6 +610,9 @@ h1 > span {
   background: var(--accent);
   border-color: var(--accent);
 }
+.folder-glyph {
+  display: none;
+}
 .folder-icon {
   display: inline-block;
   width: 25px;
@@ -702,15 +705,6 @@ h1 > span {
 .file-entry.cut {
   opacity: 0.45;
 }
-.drag-ready {
-  position: absolute;
-  right: 5px;
-  top: 5px;
-  color: var(--accent);
-  background: var(--border);
-  cursor: grab;
-  padding: 3px;
-}
 .list-heading {
   display: grid;
   grid-template-columns: 1fr 135px 100px 85px;
@@ -744,10 +738,6 @@ h1 > span {
 .file-size {
   font-size: 10px;
   color: var(--muted);
-}
-.file-list .drag-ready {
-  right: 4px;
-  top: 13px;
 }
 .empty {
   display: flex;

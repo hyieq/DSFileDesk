@@ -35,17 +35,8 @@ export type AuditEntry = {
   [key: string]: unknown;
 };
 
-type ApiState = { needsSetup: boolean; users: WebUser[] };
-
-const state: ApiState = { needsSetup: false, users: [] };
-
-export function isTauri() {
-  return true;
-}
-
-export function authState() {
-  return state;
-}
+/** 进行中的上传任务：taskId → 该任务下所有并发文件的中止器，供「取消」真正打断请求。 */
+const activeUploads = new Map<string, Set<AbortController>>();
 
 async function request<T = unknown>(
   pathname: string,
@@ -77,11 +68,7 @@ export function fetchAuth() {
     user: WebUser | null;
     needsSetup: boolean;
     users?: WebUser[];
-  }>("/api/auth/me").then((data) => {
-    state.needsSetup = !!data.needsSetup;
-    state.users = data.users || [];
-    return data;
-  });
+  }>("/api/auth/me");
 }
 
 export function login(username: string, password: string) {
@@ -125,6 +112,11 @@ function accountOf(user: WebUser): Account {
     insecure: false,
     remember: true,
   };
+}
+
+/** 当前登录用户在账号列表里的唯一一条记录（Web 版没有多账号）。 */
+export function accountsOf(auth: { user: WebUser | null }): Account[] {
+  return auth.user ? [accountOf(auth.user)] : [];
 }
 
 export async function invoke<T = unknown>(
@@ -230,125 +222,140 @@ export async function invoke<T = unknown>(
         bridge.download(JSON.stringify(args.paths || []), name);
         return name as T;
       }
-      const response = await fetch("/api/fs/download", {
-        method: "POST",
-        credentials: "same-origin",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ paths: args.paths || [], name }),
-      });
-      if (response.headers.get("content-type")?.includes("application/json")) {
-        const payload = await response.json();
-        if (!payload?.ok) throw new Error(payload?.error || "下载失败");
-        return name as T;
-      }
-      const blob = await response.blob();
-      saveBlob(blob, name);
+      /*
+       * 浏览器走「一次性票据 + 原生导航下载」：
+       * 服务端直接流式回写响应，浏览器自己落盘，不再 fetch().blob() 整包进内存
+       * （大 ZIP 会把标签页撑爆）。
+       */
+      const ticket = await post<{ id: string; name: string }>(
+        "/api/fs/download/ticket",
+        { paths: args.paths || [], name },
+      );
+      triggerDownload(`/api/fs/download/ticket?id=${encodeURIComponent(ticket.id)}`);
       return name as T;
     }
-    case "open_url": {
-      const url = String(args.url || "");
-      if (!/^https?:\/\//i.test(url))
-        throw new Error("只能打开 HTTP/HTTPS 链接");
-      window.open(url, "_blank", "noopener,noreferrer");
+    case "cancel_transfer": {
+      const taskId = String(args.taskId || "");
+      cancelUpload(taskId);
+      cancelledTasks.add(taskId);
       return undefined as T;
     }
-    case "check_update":
-      return null as T;
-    case "set_appearance":
-    case "cancel_transfer":
-    case "native_drag":
-    case "prepare_drag":
-    case "reveal_download":
-    case "video_open":
-    case "video_command":
-      return undefined as T;
     default:
       throw new Error("未知命令：" + cmd);
   }
 }
 
-function saveBlob(blob: Blob, name: string) {
-  const url = URL.createObjectURL(blob);
+/**
+ * 用一个隐藏的 <a> 触发浏览器原生流式下载（同源，会自动带 Cookie）。
+ * 响应带 Content-Disposition: attachment，浏览器会在后台落盘而不会离开当前页面；
+ * 大文件/大 ZIP 不再经 blob 整包进 JS 内存。
+ */
+function triggerDownload(url: string) {
   const anchor = document.createElement("a");
   anchor.href = url;
-  anchor.download = name;
+  anchor.rel = "noopener";
+  anchor.style.display = "none";
   document.body.appendChild(anchor);
   anchor.click();
   anchor.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
-export async function uploadOne(
-  _id: string,
+export type UploadOptions = {
+  taskId?: string;
+  onProgress?: (loaded: number, total: number) => void;
+};
+
+export function uploadOne(
+  id: string,
   target: string,
   name: string,
   file: File,
+  options: UploadOptions = {},
 ) {
   const directory = target.replace(/\/[^/]*$/, "") || "/";
-  const response = await fetch(
-    `/api/fs/upload?path=${encodeURIComponent(directory)}`,
-    {
-      method: "POST",
-      credentials: "same-origin",
-      headers: {
-        "Content-Type": "application/octet-stream",
-        "x-fn-name": encodeURIComponent(name),
-        "x-fn-size": String(file.size),
-        "x-fn-mtime": String(Math.floor(file.lastModified / 1000) || 0),
-      },
-      body: file,
-    },
-  );
-  const payload = await response.json();
-  if (!payload?.ok) throw new Error(payload?.error || "上传失败");
-  return payload.result;
+  const taskId = options.taskId || id;
+  return new Promise<{ name: string; size: number }>((resolve, reject) => {
+    const controller = new AbortController();
+    let group = activeUploads.get(taskId);
+    if (!group) {
+      group = new Set();
+      activeUploads.set(taskId, group);
+    }
+    group.add(controller);
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", `/api/fs/upload?path=${encodeURIComponent(directory)}`);
+    xhr.withCredentials = true;
+    xhr.setRequestHeader("Content-Type", "application/octet-stream");
+    xhr.setRequestHeader("x-fn-name", encodeURIComponent(name));
+    xhr.setRequestHeader("x-fn-size", String(file.size));
+    xhr.setRequestHeader("x-fn-mtime", String(Math.floor(file.lastModified / 1000) || 0));
+    const cleanup = () => {
+      const current = activeUploads.get(taskId);
+      if (current) {
+        current.delete(controller);
+        if (!current.size) activeUploads.delete(taskId);
+      }
+      controller.signal.removeEventListener("abort", onAbort);
+    };
+    const onAbort = () => {
+      xhr.abort();
+      cleanup();
+      const error = new Error("已取消");
+      error.name = "AbortError";
+      reject(error);
+    };
+    controller.signal.addEventListener("abort", onAbort, { once: true });
+    xhr.upload.onprogress = (event) => {
+      if (options.onProgress)
+        options.onProgress(event.loaded, event.total || file.size);
+    };
+    xhr.onload = () => {
+      cleanup();
+      let payload: { ok?: boolean; error?: string; result?: { name: string; size: number } } | null =
+        null;
+      try {
+        payload = JSON.parse(xhr.responseText || "{}");
+      } catch {
+        payload = null;
+      }
+      if (xhr.status >= 200 && xhr.status < 300 && payload?.ok) {
+        resolve(payload.result as { name: string; size: number });
+      } else {
+        reject(new Error(payload?.error || `上传失败（${xhr.status}）`));
+      }
+    };
+    xhr.onerror = () => {
+      cleanup();
+      reject(new Error("上传中断，请检查网络"));
+    };
+    xhr.onabort = () => {
+      cleanup();
+      if (!controller.signal.aborted) reject(new Error("上传已取消"));
+    };
+    xhr.ontimeout = () => {
+      cleanup();
+      reject(new Error("上传超时"));
+    };
+    xhr.send(file);
+  });
 }
 
-export function listen<T = unknown>(
-  _event: string,
-  _handler: (event: { payload: T }) => void,
-): Promise<() => void> {
-  return Promise.resolve(() => {});
+/** 取消一个正在进行的上传任务（下载票据是一次性短请求，无法中途取消）。 */
+export function cancelUpload(taskId: string) {
+  const group = activeUploads.get(taskId);
+  if (!group) return;
+  for (const controller of [...group]) controller.abort();
 }
 
-export function getCurrentWebview() {
-  return {
-    onDragDropEvent(
-      handler: (event: { payload: { type: string; paths?: File[] } }) => void,
-    ): Promise<() => void> {
-      const enter = (event: DragEvent) => {
-        event.preventDefault();
-        handler({ payload: { type: "enter" } });
-      };
-      const over = (event: DragEvent) => {
-        event.preventDefault();
-        handler({ payload: { type: "over" } });
-      };
-      const leave = (event: DragEvent) => {
-        event.preventDefault();
-        handler({ payload: { type: "leave" } });
-      };
-      const drop = (event: DragEvent) => {
-        event.preventDefault();
-        handler({
-          payload: {
-            type: "drop",
-            paths: Array.from(event.dataTransfer?.files || []),
-          },
-        });
-      };
-      window.addEventListener("dragenter", enter);
-      window.addEventListener("dragover", over);
-      window.addEventListener("dragleave", leave);
-      window.addEventListener("drop", drop);
-      return Promise.resolve(() => {
-        window.removeEventListener("dragenter", enter);
-        window.removeEventListener("dragover", over);
-        window.removeEventListener("dragleave", leave);
-        window.removeEventListener("drop", drop);
-      });
-    },
-  };
+/** 已点过取消的任务：批量上传在文件之间检查，避免取消后又开始传下一个文件。 */
+const cancelledTasks = new Set<string>();
+
+export function isTaskCancelled(taskId: string) {
+  return cancelledTasks.has(taskId);
+}
+
+export function clearTaskCancelled(taskId: string) {
+  cancelledTasks.delete(taskId);
 }
 
 export function open(
@@ -369,8 +376,4 @@ export function open(
     input.onchange = () => resolve(Array.from(input.files || []));
     input.click();
   });
-}
-
-export function save(options: { defaultPath?: string } = {}) {
-  return Promise.resolve(options.defaultPath || "");
 }

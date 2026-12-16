@@ -778,8 +778,7 @@
 .app.mobile .file-list .file-entry .file-date,
 .app.mobile .file-list .file-entry .file-type,
 .app.mobile .file-list .file-entry .file-size,
-.app.mobile .file-list .file-entry .selection-check,
-.app.mobile .file-list .file-entry .drag-ready {
+.app.mobile .file-list .file-entry .selection-check {
   display: none;
 }
 
@@ -911,7 +910,6 @@
   text-align: center;
 }
 .app.mobile .file-grid .selection-check,
-.app.mobile .file-grid .drag-ready,
 .app.mobile .file-grid .file-sub {
   display: none;
 }

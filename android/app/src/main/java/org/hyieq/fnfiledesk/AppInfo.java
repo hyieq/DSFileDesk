@@ -8,7 +8,7 @@ import android.content.pm.PackageManager;
 public final class AppInfo {
 
     /** 与构建脚本注入的 versionName 保持一致；仅用于 UA 拼接等"进程启动即可用"的场景。 */
-    public static final String VERSION_NAME = "1.1.0";
+    public static final String VERSION_NAME = "1.3.2";
 
     private AppInfo() {
     }

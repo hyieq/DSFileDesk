@@ -33,24 +33,23 @@
       bridge.download(JSON.stringify([path]), name);
       return;
     }
+    /* 与主应用一致：先换一次性下载票据，再让浏览器原生流式下载，避免大文件整包进内存 */
     var xhr = new XMLHttpRequest();
-    xhr.open("POST", "/api/fs/download");
+    xhr.open("POST", "/api/fs/download/ticket");
     xhr.setRequestHeader("Content-Type", "application/json");
-    xhr.responseType = "blob";
     xhr.onload = function () {
-      if (xhr.status !== 200) return fail("下载失败");
-      var cd = xhr.getResponseHeader("content-disposition") || "";
-      if ((xhr.getResponseHeader("content-type") || "").indexOf("json") >= 0) {
-        return fail("下载失败");
+      var payload = null;
+      try { payload = JSON.parse(xhr.responseText || "{}"); } catch (e) { payload = null; }
+      if (xhr.status !== 200 || !payload || !payload.ok || !payload.result) {
+        return fail((payload && payload.error) || "下载失败");
       }
-      var url = URL.createObjectURL(xhr.response);
       var a = document.createElement("a");
-      a.href = url;
-      a.download = name;
+      a.href = "/api/fs/download/ticket?id=" + encodeURIComponent(payload.result.id);
+      a.rel = "noopener";
+      a.style.display = "none";
       document.body.appendChild(a);
       a.click();
       a.remove();
-      setTimeout(function () { URL.revokeObjectURL(url); }, 60000);
     };
     xhr.onerror = function () { fail("下载失败"); };
     xhr.send(JSON.stringify({ paths: [path], name: name }));
@@ -465,6 +464,11 @@
       return;
     }
 
+    var head = await fetch(rawUrl(), { method: "HEAD", credentials: "same-origin" }).catch(function () { return null; });
+    var expect = head && head.ok ? Number(head.headers.get("content-length") || 0) : 0;
+    if (expect > 80 * 1024 * 1024) {
+      throw new Error("文件较大（" + fmt(expect) + "），在线预览会占用大量内存，请直接下载后打开");
+    }
     var buf = await fetchBytes();
     fmeta.textContent = fmt(buf.byteLength);
 

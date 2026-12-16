@@ -16,9 +16,75 @@
         android:layout_height="3dp"
         android:layout_gravity="top"
         android:max="100"
-        android:progressTint="#2563eb"
+        android:progressTint="#4d86e8"
         android:progressBackgroundTint="#00000000"
         android:visibility="gone" />
+
+    <!-- 启动过渡页：WebView 首屏加载完成前显示，告诉用户正在连哪台服务器 -->
+    <LinearLayout
+        android:id="@+id/boot"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@drawable/boot_bg"
+        android:gravity="center"
+        android:orientation="vertical"
+        android:padding="32dp">
+
+        <ImageView
+            android:id="@+id/boot_icon"
+            android:layout_width="86dp"
+            android:layout_height="86dp"
+            android:elevation="8dp"
+            android:src="@mipmap/ic_launcher" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="18dp"
+            android:letterSpacing="0.04"
+            android:text="蓝乔文件"
+            android:textColor="#33344A"
+            android:textSize="22sp"
+            android:textStyle="bold" />
+
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="26dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <ProgressBar
+                android:id="@+id/boot_spin"
+                style="?android:attr/progressBarStyleSmall"
+                android:layout_width="18dp"
+                android:layout_height="18dp"
+                android:indeterminateTint="#4D86E8" />
+
+            <TextView
+                android:id="@+id/boot_status"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginLeft="9dp"
+                android:text="正在连接服务器…"
+                android:textColor="#565A75"
+                android:textSize="14sp" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/boot_host"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:background="@drawable/boot_host_bg"
+            android:paddingLeft="14dp"
+            android:paddingTop="6dp"
+            android:paddingRight="14dp"
+            android:paddingBottom="6dp"
+            android:text="lanqiao.hyieq.org:8092"
+            android:textColor="#8A8DA1"
+            android:textSize="12sp" />
+    </LinearLayout>
 
     <LinearLayout
         android:id="@+id/offline"

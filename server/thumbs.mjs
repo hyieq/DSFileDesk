@@ -42,10 +42,22 @@ const VIDEO_EXT = new Set(
   "mp4 mkv mov avi webm m4v wmv flv mpg mpeg mts m2ts ts 3gp ogv".split(" "),
 );
 
-/** 生成任务并发上限，保护 NAS 的 CPU。 */
-const MAX_GENERATE = 2;
+/** 生成任务并发上限，保护 NAS 的 CPU（FN_THUMB_CONCURRENCY 可调）。 */
+const MAX_GENERATE = Math.max(
+  1,
+  Math.min(8, Number(process.env.FN_THUMB_CONCURRENCY) || 2),
+);
 /** 缓存上限，超出后按最久未访问清理。 */
 const MAX_BYTES = 512 * 1024 * 1024;
+/** 缓存体积检查间隔：NAS 上全量 stat 一次并不便宜，别每分钟扫一次 */
+const SWEEP_INTERVAL = Math.max(
+  30_000,
+  Number(process.env.FN_THUMB_SWEEP_MS) || 10 * 60 * 1000,
+);
+/** 生成失败的负缓存：同一份文件在 TTL 内不再重复解码 */
+const FAIL_TTL = 10 * 60 * 1000;
+const FAIL_MAX = 2000;
+const failures = new Map();
 
 let active = 0;
 const queue = [];
@@ -144,6 +156,9 @@ async function captureFrame(src, width, seek) {
     encoding: "buffer",
     maxBuffer: 32 * 1024 * 1024,
     windowsHide: true,
+    /* 损坏或挂起的视频可能让 ffmpeg 永不退出，必须设上限，否则会占死并发槽位 */
+    timeout: 20_000,
+    killSignal: "SIGKILL",
   });
   if (!stdout || stdout.length < 64) throw new Error("未取到画面");
   return stdout;
@@ -189,41 +204,72 @@ async function build(abs, kind, width, out) {
 
 /** 缓存体积超限时，按最久未访问删一半。 */
 let sweepAt = 0;
+let sweeping = false;
 async function sweep() {
   const now = Date.now();
-  if (now - sweepAt < 60_000) return;
+  if (sweeping || now - sweepAt < SWEEP_INTERVAL) return;
   sweepAt = now;
-  const root = thumbDir();
-  let files = [];
-  let total = 0;
+  sweeping = true;
   try {
-    const dirs = await fsp.readdir(root, { withFileTypes: true });
-    for (const dir of dirs) {
-      if (!dir.isDirectory()) continue;
-      const sub = path.join(root, dir.name);
-      for (const item of await fsp.readdir(sub, { withFileTypes: true })) {
-        if (!item.isFile()) continue;
-        const full = path.join(sub, item.name);
-        try {
-          const stat = await fsp.stat(full);
-          total += stat.size;
-          files.push({ full, size: stat.size, at: stat.atimeMs });
-        } catch {
-          // 忽略
+    const root = thumbDir();
+    const files = [];
+    let total = 0;
+    try {
+      const dirs = await fsp.readdir(root, { withFileTypes: true });
+      for (const dir of dirs) {
+        if (!dir.isDirectory()) continue;
+        const sub = path.join(root, dir.name);
+        for (const item of await fsp.readdir(sub, { withFileTypes: true })) {
+          if (!item.isFile()) continue;
+          const full = path.join(sub, item.name);
+          try {
+            const stat = await fsp.stat(full);
+            total += stat.size;
+            files.push({ full, size: stat.size, at: stat.atimeMs });
+          } catch {
+            // 忽略
+          }
         }
       }
+    } catch {
+      return;
     }
-  } catch {
-    return;
+    if (total <= MAX_BYTES) return;
+    files.sort((a, b) => a.at - b.at);
+    let freed = 0;
+    for (const file of files) {
+      if (total - freed <= MAX_BYTES * 0.7) break;
+      await fsp.rm(file.full, { force: true }).catch(() => {});
+      freed += file.size;
+    }
+  } finally {
+    sweeping = false;
   }
-  if (total <= MAX_BYTES) return;
-  files.sort((a, b) => a.at - b.at);
-  let freed = 0;
-  for (const file of files) {
-    if (total - freed <= MAX_BYTES * 0.7) break;
-    await fsp.rm(file.full, { force: true }).catch(() => {});
-    freed += file.size;
+}
+
+/** 命中缓存时顺手刷新 atime，缺 atime 的挂载（noatime）下淘汰顺序也尽量正确。 */
+function touch(file) {
+  const now = new Date();
+  void fsp.utimes(file, now, now).catch(() => {});
+}
+
+function rememberFail(key) {
+  const now = Date.now();
+  if (failures.size >= FAIL_MAX) {
+    const oldest = failures.keys().next().value;
+    if (oldest) failures.delete(oldest);
   }
+  failures.set(key, now + FAIL_TTL);
+}
+
+function hasFailed(key) {
+  const until = failures.get(key);
+  if (!until) return false;
+  if (until <= Date.now()) {
+    failures.delete(key);
+    return false;
+  }
+  return true;
 }
 
 /** 缓存 key：真实路径 + 修改时间 + 大小 + 宽度 + 类型 */
@@ -248,6 +294,7 @@ export async function lookup(abs, size, mtimeMs, width, root = thumbDir()) {
   if (!kind) return null;
   const file = cachePath(root, cacheKey(abs, size, mtimeMs, width, kind), kind);
   if (!(await exists(file))) return null;
+  touch(file);
   return {
     file,
     type: kind === "video" ? "image/jpeg" : "image/webp",
@@ -271,10 +318,15 @@ export async function render(abs, width = 480, root = thumbDir()) {
   const stat = await fsp.stat(abs);
   if (!stat.isFile()) return null;
 
-  const out = cachePath(root, cacheKey(abs, stat.size, stat.mtimeMs, width, kind), kind);
+  const key = cacheKey(abs, stat.size, stat.mtimeMs, width, kind);
+  const out = cachePath(root, key, kind);
   const type = kind === "video" ? "image/jpeg" : "image/webp";
 
-  if (await exists(out)) return { file: out, type, cached: true };
+  if (await exists(out)) {
+    touch(out);
+    return { file: out, type, cached: true };
+  }
+  if (hasFailed(key)) return null;
 
   const running = pending.get(out);
   if (running) {
@@ -290,12 +342,17 @@ export async function render(abs, width = 480, root = thumbDir()) {
   try {
     await task;
   } catch (error) {
+    rememberFail(key);
     console.warn(
       `[thumb] 生成失败 ${path.basename(abs)}: ${String(error?.message || error).slice(0, 200)}`,
     );
     return null;
   }
-  if (!(await exists(out))) return null;
+  if (!(await exists(out))) {
+    rememberFail(key);
+    return null;
+  }
+  touch(out);
   return { file: out, type, cached: false };
 }
 

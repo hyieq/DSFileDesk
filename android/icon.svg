@@ -5,9 +5,12 @@
       <stop offset="1" stop-color="#0e9fbd"/>
     </linearGradient>
   </defs>
+  <!-- 背景满幅圆角方块；整套图形外接框以画布中心 (256,256) 为中心 -->
   <rect width="512" height="512" rx="112" fill="url(#g)"/>
-  <path d="M112 178a40 40 0 0 1 40-40h84a40 40 0 0 1 28 12l22 22a40 40 0 0 0 28 12h88a40 40 0 0 1 40 40v150a40 40 0 0 1-40 40H152a40 40 0 0 1-40-40V178z"
+  <!-- 文件夹主体：bbox 100..412 × 132..380，水平与垂直中心都正好 256 -->
+  <path d="M100 168a36 36 0 0 1 36-36h88a36 36 0 0 1 25.5 10.6l20 20A36 36 0 0 0 295 172h81a36 36 0 0 1 36 36v136a36 36 0 0 1-36 36H136a36 36 0 0 1-36-36V168z"
         fill="#ffffff" fill-opacity="0.97"/>
-  <rect x="176" y="266" width="160" height="16" rx="8" fill="#2b5cf0" fill-opacity="0.30"/>
-  <rect x="176" y="312" width="112" height="16" rx="8" fill="#2b5cf0" fill-opacity="0.18"/>
+  <!-- 两条文字线：在文件夹内部水平居中（156..356，中心 256） -->
+  <rect x="156" y="240" width="200" height="18" rx="9" fill="#2b5cf0" fill-opacity="0.30"/>
+  <rect x="156" y="290" width="200" height="18" rx="9" fill="#2b5cf0" fill-opacity="0.16"/>
 </svg>

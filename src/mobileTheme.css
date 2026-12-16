@@ -1,0 +1,1784 @@
+/* ==========================================================================
+   移动端视觉主题（米白底 + 4 种素色主色）
+   底色 #F4EFE6 / 卡片 #FFFDF8 / 主色由 :root[data-m-color] 切换
+   仅在 .app.mobile 与 ≤760px 断点下生效，桌面端不受影响。
+   ========================================================================== */
+
+:root {
+  --m-bg: #f4efe6;
+  --m-card: #fffdf8;
+  --m-card-sub: #f1ece1;
+  --m-ink: #33344a;
+  --m-ink-soft: #565a75;
+  --m-muted: #8a8da1;
+  --m-line: #ece5d8;
+  --m-line-soft: #f1ebdf;
+  /* 默认蓝 #4d86e8，比紫明显更浅更透 */
+  --m-accent: #4d86e8;
+  --m-accent-2: #8fbcf8;
+  --m-accent-deep: #3b6fd1;
+  --m-accent-soft: #e6effc;
+  --m-accent-ink: #2f5fc0;
+  --m-glow: rgba(77, 134, 232, 0.3);
+}
+:root[data-m-color="brick"] {
+  --m-accent: #c05a3c;
+  --m-accent-2: #e38b6c;
+  --m-accent-deep: #a4452a;
+  --m-accent-soft: #f7e5db;
+  --m-accent-ink: #9d4329;
+  --m-glow: rgba(192, 90, 60, 0.3);
+}
+:root[data-m-color="violet"] {
+  --m-accent: #6a55c9;
+  --m-accent-2: #9b8ae6;
+  --m-accent-deep: #5440ad;
+  --m-accent-soft: #ece7fa;
+  --m-accent-ink: #5440ad;
+  --m-glow: rgba(106, 85, 201, 0.3);
+}
+:root[data-m-color="gray"] {
+  --m-accent: #5f6675;
+  --m-accent-2: #8e96a8;
+  --m-accent-deep: #474d5b;
+  --m-accent-soft: #e9eaec;
+  --m-accent-ink: #474d5b;
+  --m-glow: rgba(95, 102, 117, 0.28);
+}
+
+@media (max-width: 760px) {
+  :root,
+  :root[data-theme="light"],
+  :root[data-theme="dark"] {
+    background: var(--m-bg);
+    color-scheme: light;
+  }
+  body,
+  :root[data-theme="light"] body,
+  :root[data-theme="dark"] body {
+    background: var(--m-bg);
+  }
+}
+
+.app.mobile {
+  color-scheme: light;
+  --m-yellow: #ffdf7e;
+  --m-orange: #ff8b60;
+  --m-coral: #fbb7b8;
+  --m-purple: var(--m-accent-2);
+  --m-sky: #cde0fe;
+  --m-cyan: #0ad7ea;
+  --m-card-shadow: 0 6px 14px -10px rgba(96, 82, 56, 0.22),
+    0 1px 3px -1px rgba(96, 82, 56, 0.08);
+  --m-glow-shadow: 0 10px 18px -10px var(--m-glow);
+
+  /* 覆盖全局主题变量，让复用旧变量的弹层/面板一起换成米白+主色 */
+  --text: var(--m-ink);
+  --secondary: var(--m-ink-soft);
+  --muted: var(--m-muted);
+  --surface: var(--m-card);
+  --surface-subtle: var(--m-card-sub);
+  --border: var(--m-line);
+  --border-strong: #ddd5c5;
+  --accent: var(--m-accent);
+  --accent-hover: var(--m-accent-deep);
+  --accent-text: var(--m-card);
+  --selection: var(--m-accent-soft);
+  --selection-border: var(--m-accent-2);
+  --glass: rgba(255, 253, 248, 0.9);
+  --glass-raised: rgba(255, 253, 248, 0.96);
+  --toast: #33344a;
+  --toast-text: var(--m-card);
+  --warning-bg: #fdf0d5;
+  --warning-text: #8a5a12;
+  --error-bg: #fbe6e1;
+  --error-text: #c04a30;
+
+  background: var(--m-bg);
+  color: var(--m-ink);
+  font-family: "HarmonyOS Sans SC", "PingFang SC", "Microsoft YaHei",
+    "Segoe UI", sans-serif;
+}
+
+.app.mobile main {
+  background: transparent;
+}
+
+/* ------------------------------------------------------------------ 顶栏 */
+.app.mobile .m-top {
+  background: rgba(248, 244, 236, 0.94);
+  backdrop-filter: blur(18px) saturate(130%);
+  -webkit-backdrop-filter: blur(18px) saturate(130%);
+  border-bottom: 0;
+  box-shadow: 0 10px 24px -22px rgba(96, 82, 56, 0.3);
+}
+.app.mobile .m-head {
+  height: 58px;
+  padding: 6px 12px 4px;
+  gap: 8px;
+}
+.app.mobile .m-icon {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: var(--m-card);
+  color: var(--m-accent);
+  box-shadow: 0 8px 18px -8px rgba(96, 82, 56, 0.26),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.75);
+  transition: transform 0.15s ease, background 0.15s ease;
+}
+.app.mobile .m-icon:active {
+  background: var(--m-card);
+  transform: scale(0.94);
+}
+.app.mobile .m-title {
+  align-items: center;
+  text-align: center;
+  padding: 0 4px;
+  gap: 1px;
+}
+.app.mobile .m-title b {
+  max-width: 100%;
+  font-size: 17px;
+  font-weight: 700;
+  color: var(--m-ink);
+  letter-spacing: -0.2px;
+}
+.app.mobile .m-title span {
+  max-width: 100%;
+  font-size: 11px;
+  color: var(--m-muted);
+}
+.app.mobile .m-title span i {
+  color: var(--m-accent-2);
+}
+.app.mobile .m-textbtn {
+  height: 38px;
+  padding: 0 14px;
+  border-radius: 999px;
+  background: var(--m-card);
+  color: var(--m-accent);
+  font-weight: 600;
+  box-shadow: 0 8px 18px -8px rgba(96, 82, 56, 0.26);
+}
+.app.mobile .m-textbtn:active {
+  background: var(--m-card);
+}
+
+/* 搜索胶囊 */
+.app.mobile .m-search {
+  margin: 2px 16px 10px;
+  padding: 0 8px;
+  height: 48px;
+  border-radius: 999px;
+  background: var(--m-card);
+  color: var(--m-muted);
+  gap: 10px;
+  box-shadow: 0 14px 28px -18px rgba(96, 82, 56, 0.26),
+    0 2px 6px -4px rgba(96, 82, 56, 0.08);
+}
+.app.mobile .m-search > svg {
+  width: 32px;
+  height: 32px;
+  padding: 8px;
+  border-radius: 50%;
+  color: var(--m-card);
+  flex-shrink: 0;
+  background: conic-gradient(
+    from 210deg,
+    #ffdf7e,
+    #ff8b60,
+    #fbb7b8,
+    var(--m-accent-2),
+    #0ad7ea,
+    #cde0fe,
+    #ffdf7e
+  );
+  box-shadow: 0 5px 12px -5px var(--m-glow);
+}
+.app.mobile .m-search input {
+  font-size: 14px;
+  color: var(--m-ink);
+}
+.app.mobile .m-search input::placeholder {
+  color: #a9a291;
+}
+.app.mobile .m-search button {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border-radius: 50%;
+  background: var(--m-card-sub);
+  color: var(--m-muted);
+}
+
+/* 路径胶囊 */
+.app.mobile .m-chips {
+  gap: 8px;
+  padding: 0 16px 12px;
+}
+.app.mobile .m-chip {
+  padding: 7px 14px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  background: var(--m-card);
+  color: var(--m-ink-soft);
+  box-shadow: 0 6px 14px -10px rgba(96, 82, 56, 0.28),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.8);
+}
+.app.mobile .m-chip.on {
+  background: linear-gradient(135deg, var(--m-accent), var(--m-accent-deep));
+  color: var(--m-card);
+  box-shadow: 0 10px 18px -8px var(--m-glow);
+}
+.app.mobile .m-chips .m-paste {
+  padding: 7px 14px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #e39a6b, #d9826f);
+  color: var(--m-card);
+  font-weight: 600;
+  box-shadow: 0 10px 18px -8px rgba(217, 130, 111, 0.4);
+}
+
+/* 内容区 */
+.app.mobile .file-area {
+  background: transparent;
+  padding: 0 0 calc(86px + env(safe-area-inset-bottom));
+}
+
+/* 列表：白色圆角卡片 */
+
+.app.mobile .file-list {
+  padding: 4px 14px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.app.mobile .file-list .file-entry {
+  min-height: 68px;
+  padding: 11px 14px;
+  column-gap: 12px;
+  border: 0;
+  border-bottom: 0;
+  border-radius: 22px;
+  background: var(--m-card);
+  box-shadow: var(--m-card-shadow);
+}
+.app.mobile .file-list .file-entry:active {
+  background: #faf6ee;
+}
+.app.mobile .file-list .file-entry.selected {
+  background: var(--m-accent-soft);
+  box-shadow: 0 0 0 2px var(--m-accent-2),
+    0 14px 26px -16px var(--m-glow);
+}
+.app.mobile .file-list .file-entry .file-name {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--m-ink);
+}
+.app.mobile .file-list .file-entry .file-sub {
+  font-size: 11.5px;
+  color: var(--m-muted);
+  margin-top: 2px;
+}
+
+/* 文件图标：淡紫/淡蓝圆角方块 */
+.app.mobile .file-list .file-entry .file-icon,
+.app.mobile .file-list .file-entry .media-thumbnail {
+  width: 46px;
+  height: 46px;
+  border-radius: 15px;
+  border: 0;
+  background: linear-gradient(145deg, #f6f2e9 0%, #eef1f6 100%);
+  color: var(--m-ink-soft);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.85),
+    0 6px 12px -8px rgba(96, 82, 56, 0.26);
+}
+.app.mobile .file-list .file-entry .media-thumbnail {
+  overflow: hidden;
+}
+
+/* 文件夹图标：圆角淡紫磁贴 + 单块紫色文件夹
+   不用 :before 主体 + :after 小标签两块拼：两块不同圆角/渐变会在交界处露缝，
+   看起来像「上面小片片跟下面主体割裂」。这里用一个完整 SVG 画文件夹，
+   形状/阴影统一由 SVG 承担，外层只负责磁贴底色。 */
+.app.mobile .folder-icon,
+.app.mobile .file-list .file-entry .folder-icon,
+.app.mobile .file-grid .folder-icon.large,
+.app.mobile .m-sheet-icon .folder-icon,
+.app.mobile .properties > .folder-icon {
+  position: relative;
+  display: grid;
+  place-items: center;
+  border: 0;
+  box-shadow: none;
+  background: linear-gradient(145deg, #f6f2e9 0%, #eef1f6 100%);
+}
+.app.mobile .folder-icon::before,
+.app.mobile .folder-icon::after,
+.app.mobile .file-list .file-entry .folder-icon::before,
+.app.mobile .file-list .file-entry .folder-icon::after,
+.app.mobile .file-grid .folder-icon.large::before,
+.app.mobile .file-grid .folder-icon.large::after,
+.app.mobile .m-sheet-icon .folder-icon::before,
+.app.mobile .m-sheet-icon .folder-icon::after,
+.app.mobile .properties > .folder-icon::before,
+.app.mobile .properties > .folder-icon::after {
+  display: none;
+  content: none;
+  border: 0;
+  background: none;
+  box-shadow: none;
+}
+.app.mobile .folder-icon > .folder-glyph {
+  width: 26px;
+  height: 22px;
+  display: block;
+  flex-shrink: 0;
+  filter: drop-shadow(0 4px 5px rgba(96, 82, 56, 0.2));
+}
+.app.mobile .file-list .file-entry .folder-icon,
+.app.mobile .m-sheet-icon .folder-icon {
+  width: 46px;
+  height: 46px;
+  margin: 0;
+  border-radius: 15px;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.85),
+    0 6px 12px -8px rgba(96, 82, 56, 0.3);
+  grid-column: 1;
+  grid-row: 1 / 3;
+}
+.app.mobile .file-list .file-entry .folder-icon > .folder-glyph,
+.app.mobile .m-sheet-icon .folder-icon > .folder-glyph {
+  width: 26px;
+  height: 22px;
+}
+.app.mobile .file-grid .folder-icon.large > .folder-glyph {
+  width: 50px;
+  height: 42px;
+}
+.app.mobile .m-sheet-icon .folder-icon {
+  width: 44px;
+  height: 44px;
+}
+.app.mobile .properties > .folder-icon > .folder-glyph {
+  width: 42px;
+  height: 35px;
+}
+
+/* 网格：白色圆角卡片 + 方形图标区 */
+.app.mobile .file-grid {
+  gap: 12px;
+  padding: 6px 14px 4px;
+}
+.app.mobile .file-grid .file-entry {
+  padding: 8px 8px 11px;
+  border-radius: 22px;
+  background: var(--m-card);
+  box-shadow: var(--m-card-shadow);
+}
+.app.mobile .file-grid .file-entry:active {
+  background: #faf6ee;
+}
+.app.mobile .file-grid .file-entry.selected {
+  background: var(--m-accent-soft);
+  box-shadow: 0 0 0 2px var(--m-accent-2),
+    0 14px 26px -16px var(--m-glow);
+}
+.app.mobile .file-grid .media-thumbnail.large,
+.app.mobile .file-grid .file-icon.large {
+  width: 100%;
+  height: auto;
+  aspect-ratio: 1;
+  margin: 0 0 8px;
+  border-radius: 16px;
+  border: 0;
+  background: linear-gradient(150deg, #f6f2e9 0%, #eef1f6 100%);
+  color: var(--m-ink-soft);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.85);
+  gap: 3px;
+}
+.app.mobile .file-grid .file-icon.large small {
+  color: var(--m-muted);
+  font-size: 9px;
+}
+.app.mobile .file-grid .folder-icon.large {
+  width: 100%;
+  height: auto;
+  aspect-ratio: 1;
+  margin: 0 0 8px;
+  border-radius: 16px;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.85);
+  background: linear-gradient(150deg, #f6f2e9 0%, #eef1f6 100%);
+}
+.app.mobile .file-grid .file-entry.selected .media-thumbnail.large,
+.app.mobile .file-grid .file-entry.selected .file-icon.large {
+  outline: none;
+}
+.app.mobile .file-grid .file-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--m-ink);
+}
+.app.mobile .file-grid .file-meta {
+  color: var(--m-muted);
+}
+.app.mobile .file-grid .file-entry.selected:before {
+  top: 12px;
+  right: 12px;
+  background: linear-gradient(135deg, var(--m-accent-2), var(--m-accent));
+  border-color: var(--m-card);
+  box-shadow: 0 4px 8px -3px var(--m-glow);
+}
+.app.mobile .file-grid .file-entry.selected:after {
+  top: 19px;
+  right: 20px;
+}
+
+/* 空状态 */
+.app.mobile .empty {
+  color: var(--m-muted);
+}
+.app.mobile .empty > svg {
+  color: #cdc4b2;
+}
+.app.mobile .empty h3 {
+  color: var(--m-ink);
+}
+
+/* ---------------------------------------------------------------- 底部导航 */
+.app.mobile .m-tabs {
+  left: 14px;
+  right: 14px;
+  bottom: calc(10px + env(safe-area-inset-bottom));
+  height: 58px;
+  padding-bottom: 0;
+  border: 0;
+  border-radius: 26px;
+  background: rgba(255, 253, 248, 0.96);
+  backdrop-filter: blur(22px) saturate(150%);
+  -webkit-backdrop-filter: blur(22px) saturate(150%);
+  box-shadow: 0 18px 34px -12px rgba(96, 82, 56, 0.32),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.95);
+}
+.app.mobile .m-tab {
+  gap: 2px;
+  font-size: 10.5px;
+  color: #a6a08f;
+}
+.app.mobile .m-tab-icon {
+  width: 26px;
+  height: 26px;
+  display: block;
+  flex-shrink: 0;
+  transition: transform 0.16s ease;
+}
+/* 文件夹图标是 48x40 的横向比例，单独给宽高免得在方框里缩太小 */
+.app.mobile .m-tab-icon.m-tab-icon-folder {
+  width: 29px;
+  height: 25px;
+  margin: 0.5px 0;
+}
+.app.mobile .m-tab.on .m-tab-icon {
+  transform: translateY(-1px) scale(1.04);
+}
+.app.mobile .m-tab.on {
+  color: var(--m-accent);
+  font-weight: 600;
+}
+.app.mobile .m-tab.on:after {
+  content: "";
+  position: absolute;
+  bottom: 5px;
+  left: 50%;
+  width: 12px;
+  height: 3px;
+  margin-left: -6px;
+  border-radius: 2px;
+  background: var(--m-accent);
+  opacity: 0.85;
+}
+.app.mobile .m-tab b {
+  top: 7px;
+  background: linear-gradient(135deg, #e0654f, #d45a45);
+  border: 1.5px solid var(--m-card);
+  line-height: 13px;
+  height: 16px;
+  min-width: 16px;
+}
+
+/* --------------------------------------------------------------------- FAB */
+.app.mobile .m-fab {
+  right: 18px;
+  bottom: calc(84px + env(safe-area-inset-bottom));
+  width: 56px;
+  height: 56px;
+  background: linear-gradient(140deg, var(--m-accent-2) 0%, var(--m-accent) 100%);
+  color: var(--m-card);
+  box-shadow: 0 16px 28px -10px var(--m-glow),
+    inset 0 1px 0 rgba(255, 255, 255, 0.35);
+}
+.app.mobile .m-fab:active {
+  background: linear-gradient(140deg, var(--m-accent), var(--m-accent-deep));
+}
+
+/* 多选动作栏：悬浮圆角卡片 */
+.app.mobile .m-selectbar {
+  left: 12px;
+  right: 12px;
+  bottom: calc(10px + env(safe-area-inset-bottom));
+  border: 0;
+  border-radius: 26px;
+  background: var(--m-card);
+  padding-bottom: 0;
+  box-shadow: 0 18px 34px -12px rgba(96, 82, 56, 0.32),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.95);
+  overflow: hidden;
+}
+.app.mobile .m-selectbar-head {
+  height: 40px;
+  padding: 0 16px;
+}
+.app.mobile .m-selectbar-body {
+  border-top: 1px solid var(--m-line);
+  padding: 4px 4px 6px;
+  gap: 2px;
+}
+.app.mobile .m-selectbar-body button {
+  padding: 7px 0 8px;
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--m-ink-soft);
+  gap: 4px;
+  border-radius: 14px;
+}
+.app.mobile .m-selectbar-body button:active {
+  background: var(--m-card-sub);
+}
+.app.mobile .m-selectbar-body button.danger {
+  color: #c9563e;
+}
+
+/* ---------------------------------------------------------------- 动作面板 */
+.app.mobile .m-sheet-backdrop {
+  background: rgba(46, 42, 36, 0.42);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+.app.mobile .m-sheet {
+  border-radius: 30px 30px 0 0;
+  border-top: 0;
+  background: var(--m-card);
+  padding: 8px 14px calc(14px + env(safe-area-inset-bottom));
+  box-shadow: 0 -20px 44px -20px rgba(50, 42, 28, 0.3);
+}
+.app.mobile .m-grab {
+  width: 40px;
+  height: 5px;
+  margin: 2px auto 12px;
+  border-radius: 3px;
+  background: #ded6c6;
+}
+.app.mobile .m-sheet-head {
+  gap: 12px;
+  padding: 0 4px 12px;
+  border-bottom: 1px solid var(--m-line);
+}
+.app.mobile .m-sheet-head .m-sheet-icon {
+  width: 46px;
+  height: 46px;
+  border-radius: 15px;
+  background: var(--m-accent-soft);
+  color: var(--m-accent);
+}
+.app.mobile .m-sheet-head b {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--m-ink);
+}
+.app.mobile .m-sheet-head span {
+  color: var(--m-muted);
+}
+.app.mobile .m-actions {
+  gap: 6px;
+  padding: 12px 0 2px;
+}
+.app.mobile .m-actions button {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--m-ink);
+  gap: 7px;
+  padding: 8px 0;
+  border-radius: 16px;
+}
+.app.mobile .m-actions button:active {
+  background: var(--m-card-sub);
+}
+.app.mobile .m-actions button .m-act-icon {
+  width: 46px;
+  height: 46px;
+  border-radius: 16px;
+  background: var(--m-accent-soft);
+  color: var(--m-accent-2);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.85);
+}
+.app.mobile .m-actions button:nth-child(8n + 1) .m-act-icon {
+  background: var(--m-accent-soft);
+  color: var(--m-accent);
+}
+.app.mobile .m-actions button:nth-child(8n + 2) .m-act-icon {
+  background: #fff3d6;
+  color: #e89a2c;
+}
+.app.mobile .m-actions button:nth-child(8n + 3) .m-act-icon {
+  background: #e3f1ff;
+  color: #4a8be8;
+}
+.app.mobile .m-actions button:nth-child(8n + 4) .m-act-icon {
+  background: #ffeceb;
+  color: #ef6d63;
+}
+.app.mobile .m-actions button:nth-child(8n + 5) .m-act-icon {
+  background: #e6f7f1;
+  color: #2fa88a;
+}
+.app.mobile .m-actions button:nth-child(8n + 6) .m-act-icon {
+  background: #e2f7fb;
+  color: #18a8c4;
+}
+.app.mobile .m-actions button:nth-child(8n + 7) .m-act-icon {
+  background: #fff0e6;
+  color: #f28a52;
+}
+.app.mobile .m-actions button:nth-child(8n + 8) .m-act-icon {
+  background: var(--m-accent-soft);
+  color: var(--m-accent);
+}
+.app.mobile .m-actions button.danger .m-act-icon {
+  background: #fbe6e1;
+  color: #c9563e;
+}
+.app.mobile .m-sheet-label {
+  color: var(--m-muted);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 12px 4px 0;
+}
+.app.mobile .m-sheet-row {
+  gap: 8px;
+  padding: 8px 0 2px;
+}
+.app.mobile .m-sheet-row button {
+  height: 42px;
+  border-radius: 14px;
+  background: var(--m-card-sub);
+  color: var(--m-ink-soft);
+  font-size: 12px;
+  font-weight: 500;
+}
+.app.mobile .m-sheet-row button.on {
+  background: linear-gradient(135deg, var(--m-accent), var(--m-accent-deep));
+  color: var(--m-card);
+  box-shadow: var(--m-glow-shadow);
+}
+.app.mobile .m-sheet-cancel {
+  height: 48px;
+  margin-top: 10px;
+  border-radius: 18px;
+  background: var(--m-card-sub);
+  color: var(--m-ink-soft);
+  font-weight: 600;
+}
+.app.mobile .m-sheet-cancel:active {
+  background: var(--m-card-sub);
+}
+
+/* 主题颜色面板（我的 → 主题颜色） */
+.app.mobile .m-colors {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+  padding: 18px 2px 6px;
+}
+.app.mobile .m-color {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  padding: 8px 0 10px;
+  border-radius: 18px;
+  background: transparent;
+  color: var(--m-ink);
+}
+.app.mobile .m-color-circle {
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  color: #fffdf8;
+  box-shadow: 0 4px 10px -5px rgba(96, 82, 56, 0.4),
+    inset 0 2px 4px rgba(255, 255, 255, 0.28);
+  transition: outline 0.15s ease;
+}
+.app.mobile .m-color.on .m-color-circle {
+  outline: 2.5px solid var(--m-ink);
+  outline-offset: 3px;
+}
+.app.mobile .m-color b {
+  font-size: 13px;
+  font-weight: 700;
+}
+.app.mobile .m-color i {
+  font-style: normal;
+  font-size: 10px;
+  color: var(--m-muted);
+}
+.app.mobile .m-color.on b {
+  color: var(--m-accent);
+}
+.app.mobile .m-row-color .m-color-dot {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  box-shadow: inset 0 1px 2px rgba(255, 255, 255, 0.35);
+}
+.app.mobile .m-colors-done {
+  width: 100%;
+  height: 48px;
+  margin-top: 10px;
+  border-radius: 18px;
+  background: linear-gradient(135deg, var(--m-accent), var(--m-accent-deep));
+  color: #fffdf8;
+  font-size: 14px;
+  font-weight: 600;
+  box-shadow: var(--m-glow-shadow);
+}
+
+/* -------------------------------------------------------------- 分页（Tab） */
+.app.mobile .m-page {
+  bottom: calc(68px + env(safe-area-inset-bottom));
+  background: transparent;
+}
+.app.mobile .m-page-head {
+  padding: 20px 20px 10px;
+  background: transparent;
+}
+.app.mobile .m-page-head-back {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-top: 14px;
+}
+.app.mobile .m-page-head-back h2 {
+  font-size: 22px;
+}
+.app.mobile .m-page-head-back .m-icon {
+  width: 40px;
+  height: 40px;
+  flex-shrink: 0;
+}
+.app.mobile .m-page-head h2 {
+  font-size: 24px;
+  font-weight: 700;
+  color: var(--m-ink);
+  letter-spacing: -0.3px;
+}
+.app.mobile .m-page-body {
+  padding: 0 16px 30px;
+}
+.app.mobile .m-group {
+  margin: 16px 0 8px;
+  padding-left: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.4px;
+  color: var(--m-muted);
+}
+.app.mobile .m-row {
+  gap: 12px;
+  margin-bottom: 10px;
+  padding: 12px 14px;
+  border: 0;
+  border-radius: 22px;
+  background: var(--m-card);
+  box-shadow: var(--m-card-shadow);
+}
+.app.mobile .m-row:active {
+  background: #faf6ee;
+}
+.app.mobile .m-row > svg:first-child {
+  width: 38px;
+  height: 38px;
+  padding: 9px;
+  border-radius: 13px;
+  background: var(--m-accent-soft);
+  color: var(--m-accent);
+  box-sizing: border-box;
+}
+.app.mobile .m-row > svg:last-child:not(:first-child) {
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border-radius: 0;
+  background: none;
+  color: #cfc6b4;
+}
+.app.mobile .m-row .m-row-text b {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--m-ink);
+}
+.app.mobile .m-row .m-row-text span {
+  font-size: 11.5px;
+  color: var(--m-muted);
+}
+.app.mobile .m-hint {
+  color: var(--m-muted);
+}
+.app.mobile .m-account-card {
+  gap: 12px;
+  padding: 16px;
+  margin-bottom: 14px;
+  border: 0;
+  border-radius: 24px;
+  background: linear-gradient(135deg, var(--m-card) 0%, var(--m-accent-soft) 100%);
+  box-shadow: 0 16px 32px -18px rgba(96, 82, 56, 0.34);
+}
+.app.mobile .m-account-card .server-badge {
+  width: 48px;
+  height: 48px;
+  border-radius: 16px;
+  background: linear-gradient(140deg, var(--m-accent-2), var(--m-accent));
+  color: var(--m-card);
+  box-shadow: 0 10px 18px -8px var(--m-glow);
+}
+.app.mobile .m-account-card .server-badge i {
+  background: #7ed6a8;
+  border-color: var(--m-card);
+}
+.app.mobile .m-account-card b {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--m-ink);
+}
+.app.mobile .m-account-card span {
+  color: var(--m-muted);
+}
+.app.mobile .m-account-card > svg {
+  color: #cfc6b4;
+}
+.app.mobile .theme-choice-trigger {
+  min-width: 104px;
+  height: 38px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--m-card-sub);
+  color: var(--m-ink-soft);
+  box-shadow: none;
+  font-size: 12px;
+  gap: 6px;
+}
+.app.mobile .m-job {
+  padding: 14px 16px;
+  margin-bottom: 10px;
+  border: 0;
+  border-radius: 22px;
+  background: var(--m-card);
+  box-shadow: var(--m-card-shadow);
+}
+.app.mobile .m-job-head b {
+  font-weight: 600;
+  color: var(--m-ink);
+}
+.app.mobile .m-job-head span {
+  color: var(--m-muted);
+}
+.app.mobile .progress {
+  height: 6px;
+  margin-top: 10px;
+  border-radius: 999px;
+  background: #ede7da;
+}
+.app.mobile .progress i {
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--m-accent-2), var(--m-accent-2));
+}
+
+/* 弹层 */
+.app.mobile .modal-backdrop {
+  background: rgba(46, 42, 36, 0.42);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+.app.mobile .small-modal {
+  border-radius: 28px 28px 0 0;
+  background: var(--m-card);
+  padding: 0 20px calc(18px + env(safe-area-inset-bottom));
+  box-shadow: 0 -20px 44px -20px rgba(50, 42, 28, 0.3);
+}
+.app.mobile .small-modal .modal-heading {
+  padding: 20px 0 14px;
+  border-bottom: 1px solid var(--m-line);
+}
+.app.mobile .small-modal h2 {
+  font-size: 17px;
+  font-weight: 700;
+  color: var(--m-ink);
+}
+.app.mobile .small-modal > p {
+  color: var(--m-ink-soft);
+  line-height: 1.7;
+}
+.app.mobile .small-modal > input,
+.app.mobile .small-modal textarea {
+  border: 0;
+  border-radius: 16px;
+  background: var(--m-card-sub);
+  color: var(--m-ink);
+  box-shadow: inset 0 0 0 1px var(--m-line);
+  padding: 12px 14px;
+}
+.app.mobile .modal-actions {
+  gap: 10px;
+  margin-top: 20px;
+}
+.app.mobile .modal-actions button {
+  height: 46px;
+  padding: 0 14px;
+  border-radius: 16px;
+  font-weight: 600;
+  background: var(--m-card-sub);
+  color: var(--m-ink-soft);
+}
+.app.mobile .modal-actions button.primary {
+  background: linear-gradient(135deg, var(--m-accent), var(--m-accent-deep));
+  color: var(--m-card);
+  box-shadow: var(--m-glow-shadow);
+}
+.app.mobile .modal-actions button.danger {
+  background: #fbe6e1;
+  color: #c9563e;
+}
+.app.mobile .properties > .folder-icon {
+  margin: 12px auto;
+  width: 72px;
+  height: 72px;
+  border-radius: 22px;
+}
+.app.mobile .properties > .file-icon {
+  margin: 12px auto;
+}
+.app.mobile .properties h3 {
+  color: var(--m-ink);
+  font-weight: 600;
+}
+.app.mobile .form-error {
+  background: #fbe6e1;
+  color: #c04a30;
+  border-radius: 12px;
+}
+.app.mobile .error-banner {
+  background: #fbe6e1;
+  color: #c04a30;
+  border-radius: 16px;
+  margin: 0 14px 8px;
+  padding: 10px 14px;
+}
+.app.mobile .error-banner button {
+  border-radius: 999px;
+  background: var(--m-card);
+  color: #c04a30;
+  font-weight: 600;
+}
+
+/* Toast */
+.app.mobile .toast {
+  bottom: calc(86px + env(safe-area-inset-bottom));
+  border-radius: 16px;
+  background: var(--m-ink);
+  color: var(--m-card);
+  box-shadow: 0 16px 32px -12px rgba(50, 42, 28, 0.3);
+}
+.app.mobile .toast svg {
+  color: var(--m-accent-2);
+}
+
+/* 设置类全屏面板：浅白渐变底 */
+.app.mobile .account-panel,
+.app.mobile .trash-panel,
+.app.mobile .audit-panel {
+  background: linear-gradient(165deg, var(--m-card-sub) 0%, #f2fbfe 100%);
+}
+.app.mobile .account-panel .modal-heading,
+.app.mobile .trash-panel .modal-heading,
+.app.mobile .audit-panel .modal-heading {
+  background: transparent;
+  border-bottom: 1px solid var(--m-line);
+  padding-left: 0;
+  padding-right: 0;
+}
+.app.mobile .account-panel .modal-heading h2,
+.app.mobile .trash-panel .modal-heading h2,
+.app.mobile .audit-panel .modal-heading h2 {
+  color: var(--m-ink);
+  font-weight: 700;
+}
+.app.mobile .account-panel .modal-heading > button,
+.app.mobile .trash-panel .modal-heading > button,
+.app.mobile .audit-panel .modal-heading > button {
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  background: var(--m-card);
+  color: var(--m-accent);
+  box-shadow: 0 8px 18px -8px rgba(96, 82, 56, 0.26);
+}
+.app.mobile .account-identity {
+  padding: 12px 14px;
+  border-radius: 20px;
+  background: var(--m-card);
+  box-shadow: var(--m-card-shadow);
+}
+.app.mobile .account-avatar {
+  width: 40px;
+  height: 40px;
+  border-radius: 14px;
+  background: linear-gradient(140deg, var(--m-accent-2), var(--m-accent));
+  color: var(--m-card);
+  display: grid;
+  place-items: center;
+  font-weight: 700;
+}
+.app.mobile .account-identity strong {
+  color: var(--m-ink);
+  font-weight: 700;
+}
+.app.mobile .account-identity small {
+  color: var(--m-muted);
+}
+.app.mobile .account-form label {
+  color: var(--m-ink-soft);
+  font-size: 12px;
+  font-weight: 500;
+}
+.app.mobile .account-form input {
+  height: 46px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 16px;
+  background: var(--m-card);
+  color: var(--m-ink);
+  box-shadow: inset 0 0 0 1px var(--m-line);
+  font-size: 15px;
+}
+.app.mobile .account-form .form-actions {
+  margin-top: 6px;
+}
+.app.mobile .account-form .form-actions button {
+  height: 46px;
+  width: 100%;
+  border-radius: 16px;
+  font-weight: 600;
+  background: var(--m-card);
+  color: var(--m-accent);
+  box-shadow: var(--m-card-shadow);
+}
+.app.mobile .account-form .form-actions button[type="submit"] {
+  background: linear-gradient(135deg, var(--m-accent), var(--m-accent-deep));
+  color: var(--m-card);
+  box-shadow: var(--m-glow-shadow);
+}
+.app.mobile .account-identity .ghost {
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 999px;
+  background: var(--m-card-sub);
+  color: var(--m-ink-soft);
+  font-size: 12px;
+  font-weight: 500;
+}
+.app.mobile .account-users .section-label {
+  color: var(--m-muted);
+}
+.app.mobile .account-user-row {
+  padding: 12px 14px;
+  border-radius: 16px;
+  background: var(--m-card);
+  box-shadow: var(--m-card-shadow);
+  margin-bottom: 8px;
+}
+.app.mobile .account-user-row span {
+  color: var(--m-ink);
+  font-weight: 600;
+}
+.app.mobile .account-user-row small {
+  color: var(--m-muted);
+}
+.app.mobile .account-user-row button {
+  border-radius: 10px;
+  color: var(--error-text);
+}
+.app.mobile .account-user-add input {
+  height: 42px;
+  border: 0;
+  border-radius: 14px;
+  background: var(--m-card);
+  color: var(--m-ink);
+  box-shadow: inset 0 0 0 1px var(--m-line);
+}
+.app.mobile .account-user-add button {
+  width: 42px;
+  height: 42px;
+  border-radius: 14px;
+  background: linear-gradient(135deg, var(--m-accent), var(--m-accent-deep));
+  color: var(--m-card);
+  box-shadow: var(--m-glow-shadow);
+  flex-shrink: 0;
+}
+.app.mobile .trash-list > div,
+.app.mobile .trash-row {
+  padding: 12px 14px;
+  border-radius: 18px;
+  background: var(--m-card);
+  box-shadow: var(--m-card-shadow);
+  margin-bottom: 8px;
+  border: 0;
+}
+.app.mobile .trash-row b,
+.app.mobile .trash-info b {
+  color: var(--m-ink);
+}
+.app.mobile .trash-hint,
+.app.mobile .trash-empty {
+  color: var(--m-muted);
+}
+.app.mobile .trash-head-actions button {
+  border-radius: 999px;
+  padding: 6px 12px;
+  background: var(--m-card);
+  box-shadow: var(--m-card-shadow);
+}
+.app.mobile .audit-row,
+.app.mobile .audit-entry {
+  border-radius: 16px;
+  background: var(--m-card);
+  box-shadow: var(--m-card-shadow);
+  border: 0;
+  padding: 12px 14px;
+  margin-bottom: 8px;
+}
+
+/* ------------------------------------------------------------------ 相册 */
+.app.mobile .album-page {
+  bottom: calc(68px + env(safe-area-inset-bottom));
+  background: var(--m-bg);
+  /* 胶囊 Tab 两侧与下方是透明圆角，底下还露着文件列表会穿帮 */
+  overflow: hidden;
+}
+.app.mobile[data-tab="album"] main {
+  display: none;
+}
+
+.app.mobile .album {
+  background: transparent;
+}
+.app.mobile .album-top {
+  border-bottom: 0;
+  padding: env(safe-area-inset-top) 14px 0;
+  background: transparent;
+}
+.app.mobile .album-title-button {
+  justify-content: flex-start;
+}
+.app.mobile .album-title b {
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--m-ink);
+}
+.app.mobile .album-title-button svg {
+  color: var(--m-muted);
+}
+.app.mobile .album-title span {
+  color: var(--m-muted);
+  font-size: 12px;
+}
+.app.mobile .album-pick {
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 999px;
+  color: var(--m-accent);
+  font-weight: 600;
+  font-size: 13px;
+  background: var(--m-card);
+  box-shadow: 0 8px 18px -10px rgba(96, 82, 56, 0.3);
+}
+.app.mobile .album-pick-icon {
+  width: 38px;
+  padding: 0;
+}
+.app.mobile .album-scroll {
+  padding-bottom: calc(24px + env(safe-area-inset-bottom));
+}
+.app.mobile .album-date {
+  color: var(--m-ink-soft);
+  font-weight: 700;
+  font-size: 13px;
+  padding: 10px 18px 8px;
+  background: linear-gradient(
+    180deg,
+    rgba(244, 239, 230, 0.96) 55%,
+    rgba(244, 239, 230, 0) 100%
+  );
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+.app.mobile .album-date i {
+  color: var(--m-muted);
+}
+.app.mobile .album-grid {
+  gap: 8px;
+  padding: 0 12px;
+}
+.app.mobile .album-tile {
+  border-radius: 16px;
+  overflow: hidden;
+  background: var(--m-card);
+  box-shadow: 0 10px 20px -16px rgba(96, 82, 56, 0.3);
+}
+.app.mobile .album-tile.selected {
+  border-radius: 16px;
+  background: var(--m-accent-soft);
+}
+.app.mobile .album-tile.selected img {
+  border-radius: 13px;
+}
+.app.mobile .album-check {
+  border-color: var(--m-card);
+  background: rgba(51, 52, 74, 0.35);
+}
+.app.mobile .album-tile.selected .album-check {
+  background: linear-gradient(135deg, var(--m-accent-2), var(--m-accent));
+  border-color: var(--m-accent-2);
+}
+.app.mobile .album-video {
+  left: 7px;
+  bottom: 7px;
+  padding: 2px 7px;
+  border-radius: 8px;
+  background: rgba(51, 52, 74, 0.72);
+  backdrop-filter: blur(4px);
+}
+.app.mobile .album-more {
+  color: var(--m-muted);
+}
+.app.mobile .album-more button {
+  color: var(--m-accent);
+  font-weight: 600;
+}
+.app.mobile .album-empty {
+  color: var(--m-muted);
+}
+.app.mobile .album-empty svg {
+  color: var(--m-accent-2);
+}
+.app.mobile .album-empty h3 {
+  color: var(--m-ink);
+  font-weight: 700;
+}
+.app.mobile .album-bar {
+  left: 12px;
+  right: 12px;
+  bottom: 10px;
+  padding: 8px 12px;
+  border-top: 0;
+  border-radius: 24px;
+  background: var(--m-card);
+  box-shadow: 0 18px 34px -12px rgba(96, 82, 56, 0.32),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.95);
+}
+.app.mobile .album-bar span {
+  color: var(--m-ink);
+  font-weight: 600;
+}
+.app.mobile .album-bar button {
+  color: var(--m-accent);
+  font-weight: 600;
+}
+.app.mobile .album-scrub-track {
+  background: rgba(150, 140, 120, 0.35);
+}
+.app.mobile .album-scrub-thumb {
+  border-radius: 999px;
+  background: linear-gradient(180deg, var(--m-accent-deep), var(--m-accent));
+  box-shadow: 0 4px 10px -3px var(--m-glow);
+}
+.app.mobile .album-scrub-bubble {
+  border-radius: 20px;
+  background: var(--m-ink);
+  color: var(--m-card);
+  box-shadow: 0 16px 34px -12px rgba(50, 42, 28, 0.3);
+}
+.app.mobile .album-col-hint {
+  border-radius: 999px;
+  background: rgba(51, 52, 74, 0.88);
+  color: var(--m-card);
+  font-weight: 600;
+}
+.app.mobile .album-sheet-mask {
+  background: rgba(46, 42, 36, 0.42);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+.app.mobile .album-sheet {
+  border-radius: 28px 28px 0 0;
+  background: var(--m-card);
+  box-shadow: 0 -20px 44px -20px rgba(50, 42, 28, 0.3);
+}
+.app.mobile .album-sheet header {
+  border-bottom: 1px solid var(--m-line);
+}
+.app.mobile .album-sheet header b {
+  color: var(--m-ink);
+  font-weight: 700;
+}
+.app.mobile .album-sheet-body h4 {
+  color: var(--m-ink);
+  font-weight: 700;
+}
+.app.mobile .album-sheet-body h4 i {
+  color: var(--m-muted);
+}
+.app.mobile .album-months {
+  gap: 8px;
+}
+.app.mobile .album-months button {
+  border-radius: 14px;
+  background: var(--m-card-sub);
+  color: var(--m-ink-soft);
+  font-weight: 500;
+}
+.app.mobile .album-months button i {
+  color: var(--m-muted);
+}
+.app.mobile .album-months button.on {
+  background: linear-gradient(135deg, var(--m-accent), var(--m-accent-deep));
+  color: var(--m-card);
+  box-shadow: var(--m-glow-shadow);
+}
+.app.mobile .album-months button.on i {
+  color: rgba(255, 255, 255, 0.82);
+}
+.app.mobile .album-cols {
+  border-bottom: 1px solid var(--m-line);
+}
+.app.mobile .album-cols span {
+  color: var(--m-muted);
+}
+.app.mobile .album-cols button {
+  border-radius: 12px;
+  background: var(--m-card-sub);
+  color: var(--m-ink-soft);
+  font-weight: 500;
+}
+.app.mobile .album-cols button.on {
+  background: linear-gradient(135deg, var(--m-accent), var(--m-accent-deep));
+  color: var(--m-card);
+}
+.app.mobile .album-hint {
+  color: var(--m-muted);
+}
+
+/* 相册设置页 / 目录选择器 */
+.app.mobile .album-settings-page {
+  background: var(--m-bg);
+}
+.app.mobile .album-settings {
+  background: transparent;
+}
+.app.mobile .album-settings-head {
+  border-bottom: 0;
+}
+.app.mobile .album-settings-head b {
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--m-ink);
+}
+.app.mobile .album-settings-head button {
+  border-radius: 50%;
+  background: var(--m-card);
+  color: var(--m-accent);
+  box-shadow: 0 8px 18px -8px rgba(96, 82, 56, 0.26);
+}
+.app.mobile .album-label {
+  margin: 18px 0 8px 6px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.4px;
+  color: var(--m-muted);
+}
+.app.mobile .album-roots {
+  border: 0;
+  border-radius: 20px;
+  background: var(--m-card);
+  box-shadow: var(--m-card-shadow);
+}
+.app.mobile .album-roots li {
+  border-bottom-color: var(--m-line);
+  color: var(--m-ink);
+}
+.app.mobile .album-roots li button {
+  border-radius: 12px;
+  background: var(--m-card-sub);
+}
+.app.mobile .album-add input {
+  border: 0;
+  border-radius: 16px;
+  background: var(--m-card);
+  color: var(--m-ink);
+  box-shadow: inset 0 0 0 1px var(--m-line);
+}
+.app.mobile .album-add button,
+.app.mobile .album-actions button,
+.app.mobile .album-select button {
+  border: 0;
+  border-radius: 15px;
+  background: var(--m-card);
+  color: var(--m-ink-soft);
+  font-weight: 600;
+  box-shadow: var(--m-card-shadow);
+}
+.app.mobile .album-select button.on {
+  background: linear-gradient(135deg, var(--m-accent), var(--m-accent-deep));
+  color: var(--m-card);
+  box-shadow: var(--m-glow-shadow);
+}
+.app.mobile .album-stats div {
+  border-radius: 18px;
+  background: var(--m-card);
+  box-shadow: var(--m-card-shadow);
+}
+.app.mobile .album-stats span,
+.app.mobile .album-stats em {
+  color: var(--m-muted);
+}
+.app.mobile .album-stats b {
+  font-weight: 700;
+  color: var(--m-ink);
+}
+.app.mobile .album-progress {
+  border-radius: 18px;
+  background: var(--m-card);
+  box-shadow: var(--m-card-shadow);
+}
+.app.mobile .album-progress i {
+  background: linear-gradient(90deg, var(--m-accent-2), var(--m-accent-2));
+}
+.app.mobile .album-message {
+  color: var(--m-accent);
+  font-weight: 600;
+}
+.app.mobile .album-picker {
+  background: var(--m-bg);
+}
+.app.mobile .album-picker-head {
+  border-bottom: 0;
+}
+.app.mobile .album-picker-head b {
+  color: var(--m-ink);
+  font-weight: 700;
+}
+.app.mobile .album-picker-head button {
+  border-radius: 50%;
+  background: var(--m-card);
+  color: var(--m-accent);
+}
+.app.mobile .album-picker-list li > button:first-child {
+  background: var(--m-card);
+  border-radius: 16px;
+  box-shadow: var(--m-card-shadow);
+}
+.app.mobile .album-picker-here {
+  background: rgba(255, 253, 248, 0.8);
+}
+.app.mobile .album-picker-list .pick {
+  background: linear-gradient(135deg, var(--m-accent), var(--m-accent-deep));
+  color: var(--m-card);
+  border-radius: 12px;
+}
+
+/* 选择菜单（主题/排序等，portal 到 body） */
+@media (max-width: 760px) {
+  .thumbnail-menu {
+    border-radius: 22px;
+    border: 0;
+    background: var(--m-card);
+    box-shadow: 0 20px 44px -16px rgba(50, 42, 28, 0.3);
+    padding: 10px;
+  }
+  .thumbnail-menu-heading {
+    color: var(--m-muted);
+    font-weight: 600;
+  }
+  .thumbnail-option {
+    border-radius: 14px;
+  }
+  .thumbnail-option.is-selected {
+    background: var(--m-accent-soft);
+    color: var(--m-accent);
+  }
+}
+
+/* 触屏 hover 复位：键盘/触摸后不要闪回透明背景 */
+@media (hover: none) {
+  .app.mobile .file-list .file-entry:hover {
+    background: var(--m-card);
+  }
+  .app.mobile .file-list .file-entry.selected:hover {
+    background: var(--m-accent-soft);
+  }
+  .app.mobile .file-grid .file-entry:hover {
+    background: var(--m-card);
+  }
+  .app.mobile .file-grid .file-entry.selected:hover {
+    background: var(--m-accent-soft);
+  }
+  .app.mobile .m-row:hover {
+    background: var(--m-card);
+  }
+  .app.mobile .m-chip:hover {
+    background: var(--m-card);
+  }
+  .app.mobile .m-chip.on:hover {
+    background: linear-gradient(135deg, var(--m-accent), var(--m-accent-deep));
+  }
+  .app.mobile .m-chips .m-paste:hover {
+    background: linear-gradient(135deg, #e39a6b, #d9826f);
+  }
+  .app.mobile .m-fab:hover {
+    background: linear-gradient(140deg, var(--m-accent-2) 0%, var(--m-accent) 100%);
+  }
+  .app.mobile .m-sheet-row button:hover {
+    background: var(--m-card-sub);
+  }
+  .app.mobile .m-sheet-row button.on:hover {
+    background: linear-gradient(135deg, var(--m-accent), var(--m-accent-deep));
+  }
+  .app.mobile .m-sheet-cancel:hover {
+    background: var(--m-card-sub);
+  }
+  .app.mobile .modal-actions button:hover {
+    background: var(--m-card-sub);
+  }
+  .app.mobile .modal-actions button.primary:hover {
+    background: linear-gradient(135deg, var(--m-accent), var(--m-accent-deep));
+  }
+  .app.mobile .modal-actions button.danger:hover {
+    background: #fbe6e1;
+  }
+  .app.mobile .album-pick:hover {
+    background: var(--m-card);
+  }
+  .app.mobile .album-months button:hover {
+    background: var(--m-card-sub);
+  }
+  .app.mobile .album-months button.on:hover {
+    background: linear-gradient(135deg, var(--m-accent), var(--m-accent-deep));
+  }
+  .app.mobile .album-add button:hover,
+  .app.mobile .album-actions button:hover,
+  .app.mobile .album-select button:hover {
+    background: var(--m-card);
+  }
+  .app.mobile .album-select button.on:hover {
+    background: linear-gradient(135deg, var(--m-accent), var(--m-accent-deep));
+  }
+  .app.mobile .m-account-card:hover {
+    background: linear-gradient(135deg, var(--m-card) 0%, var(--m-accent-soft) 100%);
+  }
+  .app.mobile .m-icon:hover {
+    background: var(--m-card);
+  }
+  .app.mobile .m-search button:hover {
+    background: var(--m-card-sub);
+  }
+  .app.mobile .m-textbtn:hover {
+    background: var(--m-card);
+  }
+}
+
+/* ==========================================================================
+   挂到 body 的浮层（相册年月面板 / 选择菜单 / 媒体查看器详情 / 大面板）
+   它们不在 .app.mobile 里，用断点作用域来套同一套配色。
+   ========================================================================== */
+@media (max-width: 760px) {
+  body .album-sheet-mask {
+    background: rgba(46, 42, 36, 0.42);
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
+  }
+  body .album-sheet {
+    border-radius: 28px 28px 0 0;
+    border: 0;
+    background: var(--m-card);
+    color: var(--m-ink);
+    box-shadow: 0 -20px 44px -20px rgba(50, 42, 28, 0.3);
+  }
+  body .album-sheet header {
+    border-bottom: 1px solid var(--m-line);
+    padding: 16px 14px 12px 18px;
+  }
+  body .album-sheet header b {
+    color: var(--m-ink);
+    font-size: 16px;
+    font-weight: 700;
+  }
+  body .album-sheet header button {
+    border-radius: 50%;
+    background: var(--m-card-sub);
+    color: var(--m-accent);
+  }
+  body .album-sheet .album-cols {
+    border-bottom: 1px solid var(--m-line);
+    padding: 10px 18px;
+  }
+  body .album-sheet .album-cols span {
+    color: var(--m-muted);
+    font-weight: 600;
+  }
+  body .album-sheet .album-cols button {
+    border-radius: 12px;
+    background: var(--m-card-sub);
+    color: var(--m-ink-soft);
+    font-weight: 500;
+    height: 32px;
+  }
+  body .album-sheet .album-cols button.on {
+    background: linear-gradient(135deg, var(--m-accent), var(--m-accent-deep));
+    color: var(--m-card);
+    box-shadow: 0 10px 18px -10px var(--m-glow);
+  }
+  body .album-sheet .album-sheet-body h4 {
+    color: var(--m-ink);
+    font-weight: 700;
+  }
+  body .album-sheet .album-sheet-body h4 i {
+    color: var(--m-muted);
+  }
+  body .album-sheet .album-months {
+    gap: 8px;
+  }
+  body .album-sheet .album-months button {
+    border-radius: 14px;
+    background: var(--m-card-sub);
+    color: var(--m-ink-soft);
+    font-weight: 500;
+    padding: 10px 4px;
+  }
+  body .album-sheet .album-months button i {
+    color: var(--m-muted);
+  }
+  body .album-sheet .album-months button.on {
+    background: linear-gradient(135deg, var(--m-accent), var(--m-accent-deep));
+    color: var(--m-card);
+    box-shadow: 0 10px 18px -10px var(--m-glow);
+  }
+  body .album-sheet .album-months button.on i {
+    color: rgba(255, 255, 255, 0.82);
+  }
+  body .album-sheet .album-hint {
+    color: var(--m-muted);
+  }
+  body .thumbnail-menu {
+    border-radius: 22px;
+    border: 0;
+    background: var(--m-card);
+    color: var(--m-ink);
+    box-shadow: 0 20px 44px -16px rgba(50, 42, 28, 0.3);
+    padding: 10px;
+  }
+  body .thumbnail-menu-heading {
+    color: var(--m-muted);
+    font-weight: 600;
+  }
+  body .thumbnail-option {
+    border-radius: 14px;
+    color: var(--m-ink-soft);
+  }
+  body .thumbnail-option.is-selected {
+    background: var(--m-accent-soft);
+    color: var(--m-accent);
+  }
+  body .thumbnail-option-icon {
+    border-radius: 10px;
+    border-color: var(--m-line);
+    background: var(--m-card-sub);
+    color: var(--m-ink-soft);
+  }
+
+  /* 媒体查看器：深色壳里用靛紫调点缀，底部胶囊按钮更圆润 */
+  .mv-info-mask {
+    background: rgba(27, 25, 48, 0.55);
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
+  }
+  .mv-info {
+    border-radius: 28px 28px 0 0;
+    background: #221f3a;
+    color: #f3f1ff;
+    padding: 18px 20px calc(22px + env(safe-area-inset-bottom));
+    box-shadow: 0 -20px 44px -20px rgba(10, 8, 30, 0.35);
+  }
+  /* 全局 header { background: var(--glass) } 会在深色详情面板上压出一条浅色带 */
+  .mv-info header {
+    background: transparent;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    height: auto;
+    padding: 0 0 6px;
+    border: 0;
+  }
+  .mv-info header b {
+    font-size: 16px;
+    font-weight: 700;
+  }
+  .mv-info header button {
+    border-radius: 50%;
+    background: rgba(255, 255, 255, 0.1);
+    color: #f3f1ff;
+  }
+  .mv-info dl > div {
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    padding: 11px 0;
+  }
+  .mv-info dt {
+    color: #bdb5a2;
+  }
+  .mv-info dd {
+    color: #f3f1ff;
+  }
+  .mv-pager {
+    background: rgba(34, 31, 58, 0.78);
+    color: #f3f1ff;
+  }
+  .mv-notice {
+    background: rgba(34, 31, 58, 0.92);
+    color: #f3f1ff;
+  }
+  .mv .mv-tool {
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.1);
+    border-color: rgba(255, 255, 255, 0.14);
+  }
+  .mv .mv-tool.on {
+    background: #f3f1ff;
+    color: #221f3a;
+  }
+  .mv .mv-empty button {
+    border-radius: 999px;
+  }
+}

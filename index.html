@@ -6,7 +6,7 @@
       name="viewport"
       content="width=device-width, initial-scale=1.0, viewport-fit=cover"
     />
-    <meta name="theme-color" content="#0F63D6" />
+    <meta name="theme-color" content="#F4EFE6" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta
@@ -14,10 +14,127 @@
       content="default"
     />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <title>FileDesk</title>
+    <title>蓝乔文件</title>
+    <style>
+      /* 启动过渡页：JS 还没跑起来时先顶住白屏，说明正在连哪台服务器 */
+      html, body { margin: 0; height: 100%; background: #f4efe6; }
+      #boot {
+        position: fixed;
+        inset: 0;
+        z-index: 9999;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        background:
+          radial-gradient(300px 260px at 50% 34%, rgba(77, 134, 232, 0.14), transparent 70%),
+          #f4efe6;
+        color: #33344a;
+        font-family: "HarmonyOS Sans SC", "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
+        transition: opacity 0.24s ease;
+        -webkit-tap-highlight-color: transparent;
+      }
+      #boot.boot-out { opacity: 0; pointer-events: none; }
+      .boot-icon {
+        width: 86px;
+        height: 86px;
+        border-radius: 22px;
+        box-shadow: 0 12px 26px -12px rgba(60, 70, 110, 0.42);
+        overflow: hidden;
+        display: block;
+      }
+      .boot-title {
+        margin-top: 18px;
+        font-size: 22px;
+        font-weight: 700;
+        letter-spacing: 0.04em;
+      }
+      .boot-row {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+        margin-top: 28px;
+        font-size: 14px;
+        color: #565a75;
+      }
+      .boot-spin {
+        width: 18px;
+        height: 18px;
+        border-radius: 50%;
+        border: 2.5px solid rgba(77, 134, 232, 0.22);
+        border-top-color: #4d86e8;
+        animation: boot-rotate 0.8s linear infinite;
+        flex-shrink: 0;
+      }
+      @keyframes boot-rotate { to { transform: rotate(360deg); } }
+      .boot-dots::after {
+        content: "";
+        display: inline-block;
+        width: 1.2em;
+        text-align: left;
+        animation: boot-dots 1.2s steps(4) infinite;
+      }
+      @keyframes boot-dots {
+        0% { content: ""; }
+        25% { content: "."; }
+        50% { content: ".."; }
+        75% { content: "..."; }
+      }
+      .boot-host {
+        margin-top: 10px;
+        padding: 6px 14px;
+        border-radius: 999px;
+        background: #fffdf8;
+        border: 1px solid #ece5d8;
+        font-size: 12px;
+        color: #8a8da1;
+        max-width: 78vw;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      :root[data-theme="dark"] #boot {
+        background:
+          radial-gradient(300px 260px at 50% 34%, rgba(77, 134, 232, 0.16), transparent 70%),
+          #131416;
+        color: #f2f4f7;
+      }
+      :root[data-theme="dark"] html, :root[data-theme="dark"] body { background: #131416; }
+      :root[data-theme="dark"] .boot-row { color: #a9b0c0; }
+      :root[data-theme="dark"] .boot-host {
+        background: #1c1f25;
+        border-color: #2a2f38;
+        color: #98a2b3;
+      }
+    </style>
   </head>
   <body>
     <div id="root"></div>
+    <div id="boot" role="status" aria-live="polite">
+      <svg class="boot-icon" viewBox="0 0 512 512" aria-hidden="true">
+        <defs>
+          <linearGradient id="boot-g" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0" stop-color="#3563ff" />
+            <stop offset="1" stop-color="#0e9fbd" />
+          </linearGradient>
+        </defs>
+        <rect width="512" height="512" rx="112" fill="url(#boot-g)" />
+        <path
+          d="M100 168a36 36 0 0 1 36-36h88a36 36 0 0 1 25.5 10.6l20 20A36 36 0 0 0 295 172h81a36 36 0 0 1 36 36v136a36 36 0 0 1-36 36H136a36 36 0 0 1-36-36V168z"
+          fill="#ffffff"
+          fill-opacity="0.97"
+        />
+        <rect x="156" y="240" width="200" height="18" rx="9" fill="#2b5cf0" fill-opacity="0.30" />
+        <rect x="156" y="290" width="200" height="18" rx="9" fill="#2b5cf0" fill-opacity="0.16" />
+      </svg>
+      <div class="boot-title">蓝乔文件</div>
+      <div class="boot-row">
+        <span class="boot-spin"></span>
+        <span id="boot-text">正在连接服务器<span class="boot-dots"></span></span>
+      </div>
+      <div class="boot-host" id="boot-host"></div>
+    </div>
+    <script src="/boot.js"></script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

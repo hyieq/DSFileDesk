@@ -125,8 +125,20 @@ public final class UpdateChecker {
             return;
         }
 
+        if (!apkUrl.toLowerCase(Locale.ROOT).startsWith("https://")) {
+            if (manual) {
+                toast(activity, "版本清单的安装包地址必须是 HTTPS");
+            }
+            return;
+        }
         final String downloadUrl = apkUrl;
         final String sha256 = info.optString("sha256", "").trim();
+        if (sha256.length() != 64) {
+            if (manual) {
+                toast(activity, "版本清单缺少有效的 sha256，已拒绝更新");
+            }
+            return;
+        }
         final long size = info.optLong("size", 0);
         final String notes = info.optString("notes", "").trim();
         final String pubDate = info.optString("pubDate", "").trim();
@@ -225,18 +237,22 @@ public final class UpdateChecker {
     }
 
     private static void download(String url, File target, String sha256, Progress progress) throws Exception {
+        if (sha256 == null || sha256.length() != 64) {
+            throw new IllegalStateException("版本清单缺少有效的 sha256，已拒绝下载");
+        }
         HttpURLConnection conn = open(url);
         try {
             int code = conn.getResponseCode();
             if (code != 200) {
                 throw new IllegalStateException("HTTP " + code);
             }
+            /* 重定向后也必须仍是 HTTPS，防止被降级到明文 */
+            if (!"https".equalsIgnoreCase(conn.getURL().getProtocol())) {
+                throw new IllegalStateException("更新下载被重定向到非 HTTPS 地址");
+            }
             long total = conn.getContentLengthLong();
 
-            MessageDigest digest = null;
-            if (sha256 != null && sha256.length() == 64) {
-                digest = MessageDigest.getInstance("SHA-256");
-            }
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
 
             InputStream in = conn.getInputStream();
             FileOutputStream out = new FileOutputStream(target);
@@ -364,11 +380,16 @@ public final class UpdateChecker {
     }
 
     private static HttpURLConnection open(String url) throws Exception {
-        HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
+        URL parsed = new URL(url);
+        if (!"https".equalsIgnoreCase(parsed.getProtocol())) {
+            throw new IllegalStateException("更新地址必须是 HTTPS");
+        }
+        HttpURLConnection conn = (HttpURLConnection) parsed.openConnection();
         conn.setConnectTimeout(TIMEOUT_MS);
         conn.setReadTimeout(TIMEOUT_MS);
         conn.setRequestMethod("GET");
         conn.setUseCaches(false);
+        conn.setInstanceFollowRedirects(true);
         conn.setRequestProperty("User-Agent", UA);
         conn.setRequestProperty("Cache-Control", "no-cache");
         conn.setRequestProperty("Accept", "application/json, application/vnd.android.package-archive, */*");

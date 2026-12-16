@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">FileDesk</string>
+    <string name="app_name">蓝乔文件</string>
     <string name="offline_title">无法连接服务器</string>
     <string name="offline_hint">请检查 NAS 是否在线，或确认服务器地址是否正确。</string>
     <string name="retry">重试</string>

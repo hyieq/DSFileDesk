@@ -9,7 +9,7 @@ export default defineConfig({
     port: 1420,
     strictPort: true,
     host: "127.0.0.1",
-    watch: { ignored: ["**/src-tauri/**", "**/release/**"] },
+    watch: { ignored: ["**/release/**", "**/android/**"] },
   },
   preview: { port: 1420, strictPort: true, host: "127.0.0.1" },
   clearScreen: false,

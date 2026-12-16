@@ -6,6 +6,7 @@ import "./theme.css";
 import "./mobile.css";
 import "./album.css";
 import "./mediaViewer.css";
+import "./mobileTheme.css";
 const savedTheme = localStorage.getItem("filedesk-theme");
 document.documentElement.dataset.theme =
   savedTheme === "light" || savedTheme === "dark"

@@ -48,7 +48,6 @@ fnos-cli --profile home --host 192.168.3.3 --port 5667 --tls-insecure \
   --mount /vol1/1000/Photos/PhotosGallery:/mnt/LanqiaoGallery:ro \
   --mount /vol1/1000/Tools/headscale/deploy/certs:/certs:ro \
   --env FN_MOUNT=/mnt \
-  --env FN_UIDS=1000 \
   --env FN_DATA=/app/data \
   --env PORT=1420 \
   --env FN_TLS_CERT=/certs/fullchain.pem \
@@ -61,7 +60,8 @@ fnos-cli --profile home --host 192.168.3.3 --port 5667 --tls-insecure \
 
 ```bash
 npm run build
-# 上传 dist/index.html、dist/assets/*、dist/preview.{html,js,css}、server/api.mjs、server/security.mjs、server/thumbs.mjs、server/standalone.mjs 到部署目录
+# 上传 dist/index.html、dist/assets/*、dist/boot.js、dist/preview.{html,js,css}、
+# server/api.mjs、server/album.mjs、server/security.mjs、server/thumbs.mjs、server/standalone.mjs 到部署目录
 fnos-cli --profile home --host 192.168.3.3 --port 5667 --tls-insecure \
   docker container restart fnfiledesk-web --yes
 ```
@@ -73,7 +73,6 @@ fnos-cli --profile home --host 192.168.3.3 --port 5667 --tls-insecure \
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
 | `FN_MOUNT` | `/mnt` | 卷挂载根目录，容器内即 `/mnt/vol4`、`/mnt/vol5` |
-| `FN_UIDS` | 自动 | 额外纳入的 uid 目录，逗号分隔；默认自动发现卷下所有数字目录 |
 | `FN_DATA` | `<cwd>/data` | 账号、密钥、缩略图缓存目录，容器里必须指到挂载卷上 |
 | `FN_THUMBS` | `<FN_DATA>/thumbs` | 缩略图缓存目录，上限 512MB，超出后按最久未访问清理 |
 | `PORT` | `1420` | 监听端口 |
@@ -82,8 +81,11 @@ fnos-cli --profile home --host 192.168.3.3 --port 5667 --tls-insecure \
 | `FN_RUN_UID` | `1000` | 进程启动后降权到的 uid（容器以 root 启动时生效） |
 | `FN_RUN_GID` | 同 `FN_RUN_UID` | 降权到的 gid |
 | `FN_DROP_PRIVILEGES` | `1` | 设为 `0` 关闭降权（卷文件属主不允许时用） |
-| `FN_TRUST_PROXY` | `0` | 置 1 时信任 `X-Forwarded-For` / `X-Forwarded-Proto`（放在反代后面才开） |
+| `FN_TRUST_PROXY` | `0` | 信任哪些反代来源：`0` 关闭；`1` 信任所有来源（兼容旧行为，直连时不要开）；推荐填反代地址列表如 `172.17.0.1,127.0.0.1`，只信任这些来源的 `X-Forwarded-For` / `X-Forwarded-Proto`，并取链上最靠近客户端的地址 |
 | `FN_SECURE_COOKIE` | `0` | 置 1 时给会话 Cookie 加 `Secure`（必须已有 HTTPS） |
+| `FN_MAX_UPLOAD` | `68719476736` | 单文件上传上限（字节），默认 64GB，`0` 不限制 |
+| `FN_THUMB_CONCURRENCY` | `2` | 缩略图/视频抽帧并发上限，保护 NAS CPU |
+| `FN_THUMB_SWEEP_MS` | `600000` | 缩略图缓存体积检查间隔（毫秒），默认 10 分钟 |
 | `FN_TLS_CERT` | 空 | 证书链路径（`fullchain.pem`）。与 `FN_TLS_KEY` 同时存在即以 HTTPS 启动 |
 | `FN_TLS_KEY` | 空 | 私钥路径（`privkey.pem`） |
 | `FN_TLS_PASSPHRASE` | 空 | 私钥口令，未加密的私钥不要设 |
@@ -407,8 +409,14 @@ node android/build.mjs --publish     # 顺带推到 OSS 并刷新版本清单
 ### 壳补了哪些WebView 做不到的事
 
 - 服务器地址可配（默认 `https://lanqiao.hyieq.org:8092/`），入口在「我的 → 服务器地址」；连不上时的错误页也能直接改
-- `window.FileDeskBridge`：`download(pathsJson, name)` 交给系统 `DownloadManager`（带 Cookie、有通知、可续传），
+- `window.FileDeskBridge`：`download(pathsJson, name)` 第一次弹系统文件夹选择器（SAF `ACTION_OPEN_DOCUMENT_TREE`）授权一个目录，
+  记在 `SharedPreferences`（`download_dir_uri` + `download_dir_doc_id`）；之后每次下载都打开**应用内文件夹选择器**
+  （`showFolderChooser`，基于已授权的 SAF 目录树，从上次保存的文件夹打开，逐级进入/返回/「其他位置…」重新授权），
+  不依赖系统选择器对 `EXTRA_INITIAL_URI` 的支持（很多国产 ROM 会忽略它导致每次都回到根目录）。文件用
+  `DocumentsContract.createDocument` 写入，带进度框可取消；写入失败时退回 MediaStore 公共「下载/蓝乔文件」目录。
   另有 `checkUpdate()`、`getVersion()`、`openSettings()`、`setStatusBar(color, dark)`
+
+> 应用显示名已改为「蓝乔文件」（`strings.xml` 的 `app_name`、网页 `<title>`、侧栏品牌、桌面窗口标题同步改名）。
 - 返回键先问页面（`window.__fdBack()`）：关掉浮层 → 退到上一级目录；页面回 `exit` 表示已经到根目录，
   此时原生提示「已到根目录，再按一次退出」
 - 状态栏与导航栏颜色跟随页面主题：页面把背景色和 `data-theme` 同步给原生
@@ -443,36 +451,43 @@ node android/build.mjs --publish     # 顺带推到 OSS 并刷新版本清单
 
 已做的加固：
 
-- 路径沙箱：所有路径经 `resolvePath` + `realpathSync` 校验；新建 / 重命名 / 上传的文件名禁止分隔符、控制字符与 `..`，拼接后再做一次越界校验
-- 会话：HMAC 签名 Cookie（`HttpOnly; SameSite=Lax`，HTTPS 下加 `Secure`），令牌带会话版本号，改密 / 删除用户 / 「退出全部设备」会让旧令牌立即失效；管理员可轮换签名密钥
-- 登录限速：同一账号 10 分钟内最多失败 5 次、同一 IP 20 次，超限返回 429 与 `Retry-After`；未知用户名也会跑一遍 scrypt，避免用响应时间枚举账号；密码最少 8 位
+- 路径沙箱：所有路径经 `resolvePath` 校验；目标不存在时会回溯到最深的已存在祖先做 realpath 再拼回剩余片段，防止「祖先是指向挂载外的符号链接」；所有读写/写操作/下载还额外沿路径逐级 `lstat` 拒绝经过任何符号链接。新建 / 重命名 / 上传的文件名禁止分隔符、控制字符、`..`、以 `.` 或 `@` 开头的隐藏名，拼接后再做一次越界校验
+- 会话：HMAC 签名 Cookie（`HttpOnly; SameSite=Lax`，HTTPS 下加 `Secure`），令牌带会话版本号，改密 / 删除用户 / 「退出全部设备」会让旧令牌立即失效；管理员可轮换签名密钥。签名密钥启动时校验长度（≥32 字节），空文件/损坏会自动重建，避免退化为空密钥
+- 密码哈希：`scrypt` 异步执行（不阻塞事件循环）；密码 8–256 位；登录同一账号 10 分钟最多失败 5 次、同一 IP 20 次；改密也有独立限速（10 分钟 10 次）；未知用户名也会跑一遍 scrypt，避免用响应时间枚举账号
 - 响应头：`nosniff`、`X-Frame-Options: DENY`、`Referrer-Policy: no-referrer`、COOP/CORP、页面 CSP；卷内文件响应一律带 `Content-Security-Policy: sandbox`，HTML/JS/XML 等类型强制下载（防存储型 XSS）
 - 写接口校验 `Origin`，挡住同 IP 其他端口应用发起的跨站请求
-- 进程级兜底：畸形 URL、畸形 Cookie、任何未捕获异常都只记日志，不会让服务退出
-- 降权运行（见上文「权限」）、删除进回收站、全量写操作审计
+- 回收站隔离：列表/读写/下载/重命名/移动/复制都拒绝回收站目录内的项目，用户不能把回收站条目挪走来绕过「只能处理自己删除的项目」；彻底删除（`permanent`）仅管理员可用
+- 移动 / 复制：拒绝把目录移入或复制进自身子目录；目标位置已存在同名项目时整体拒绝，不静默覆盖
+- 下载：`/api/fs/raw`、`/api/video`、`/api/fs/inline`、ZIP 都不会把 `.filedesk-trash`、`@*` 等隐藏/系统目录打包或读出；ZIP 超过 4GB 或单文件超过 4GB 明确拒绝，不产出溢出包；ZIP 计算使用原生 `zlib.crc32`（无则回退表驱动）
+- 流健壮性：上传/下载/ZIP 全部走 `stream.pipeline`，客户端中途断开不会残留临时文件、不会泄漏 fd、不会误把不完整文件重命名为正式文件；上传默认上限 64GB（`FN_MAX_UPLOAD` 可调）
+- Android 壳：`isSameServer` 同时校验 scheme/host/port，只允许同协议页面留在 WebView 内（原生桥不会暴露给明文页面）；服务器地址明文 HTTP 只允许私网/本机；更新清单与安装包强制 HTTPS 且必须有 64 位 sha256
+- 进程级兜底：畸形 URL、畸形 Cookie、任何未捕获异常都只记日志，不会让服务退出；客户端中途断开不灌审计噪音
+- 降权运行（见上文「权限」）、删除进回收站、全量写操作审计；反向代理下的来源 IP 只信任 `FN_TRUST_PROXY` 指定的代理（取转发链最靠近客户端的地址），直连时开 `=1` 允许伪造 IP 绕过限速
 
 仍然需要注意：
 
-- **HTTP 是明文的**。局域网内任何设备都能嗅探会话 Cookie，务必只在内网暴露，或在前面放 Caddy / Nginx 上 TLS（届时设 `FN_TRUST_PROXY=1`，Cookie 会自动带 `Secure`）。
+- **HTTP 是明文的**。局域网内任何设备都能嗅探会话 Cookie，务必只在内网暴露，或在前面放 Caddy / Nginx 上 TLS（届时设 `FN_TRUST_PROXY=<反代IP>`，Cookie 会自动带 `Secure`）。
 - 所有账号对所有挂载卷都是可读可写可删，没有只读角色和路径 ACL。
 - 卷里的文件本身不受保护：能往卷里放文件的人，等于能影响所有登录用户看到的目录树。
 - 挂载什么就能看到什么：根目录等于 `/mnt`，卷内的用户目录（`1000`、`1002` 等）也会显示；`@*`、`thumb`、`lost+found` 等系统目录会被过滤。
 - 新增存储卷需要重建容器补 `--mount`，目录内容无需配置，刷新即可看到。
-- 删除默认进回收站（`<卷>/.filedesk-trash`），「彻底删除」是物理删除。
-- ZIP 采用存储方式（不压缩），打包大目录时速度取决于磁盘。
+- 删除默认进回收站（`<卷>/.filedesk-trash`），「彻底删除」仅管理员可用且是物理删除。
+- ZIP 采用存储方式（不压缩）、非 ZIP64，单包超过 4GB 会拒绝并提示分批；打包大目录时速度取决于磁盘。
+- 缩略图/相册缓存依赖可选的 `sharp` / `ffmpeg` / `exifr`；ffmpeg 抽帧有 20 秒超时，生成失败有 10 分钟负缓存（同一文件不再反复解码）。
 - HEIC、RAW 等在浏览器中无法直接解码的格式会无法预览。
+- 浏览器下载走「一次票据 + 原生导航」：票 60 秒有效、用后即焚；下载仍在进行时刷新页面会中断当前下载，重新发起即可。
 
 ## 代码结构
 
-- `server/api.mjs`：账号体系（scrypt + HMAC Cookie）、路径解析、目录读写、回收站、上传下载、流式 ZIP、Range。
+- `server/api.mjs`：账号体系（scrypt + HMAC Cookie）、路径解析、目录读写、回收站、上传下载、流式 ZIP、Range、下载票据。
 - `server/album.mjs`：相册索引、拍摄时间解析、扫描与预生成队列。
-- `server/thumbs.mjs`：缩略图渲染（`render()` 可指定输出目录，按需缓存与相册预生成共用）。
+- `server/thumbs.mjs`：缩略图渲染（`render()` 可指定输出目录，按需缓存与相册预生成共用，带并发闸门/负缓存/LRU）。
 - `server/security.mjs`：安全响应头、审计日志、登录限速、客户端识别、启动降权。
-- `server/standalone.mjs`：静态文件 + `/api` 的独立 HTTP 服务，容器入口。
+- `server/standalone.mjs`：静态文件 + `/api` 的独立 HTTP 服务，容器入口（ETag/压缩协商、HEAD、压缩缓存）。
 - `server/vite-plugin.mjs`：开发模式下把 `/api` 挂进 Vite 中间件。
 - `src/App.tsx`：主界面与交互（含移动端外壳与底部 Tab）。
 - `src/AccountPanel.tsx`：登录、创建管理员、改密、用户管理。
-- `src/webApi.ts`：前端调用层，封装 `/api` 请求与浏览器上传下载。
+- `src/webApi.ts`：前端调用层，封装 `/api` 请求与浏览器上传下载（流式导航下载、XHR 上传进度、可取消）。
 - `src/useIsMobile.ts`：移动端断点（760px），单一来源。
 - `src/mobile.css`：移动端全部样式，规则只在 `.app.mobile` 下生效。
 - `src/FileEntry.tsx`：文件行/磁贴，含长按多选与两行式副行。
@@ -481,4 +496,6 @@ node android/build.mjs --publish     # 顺带推到 OSS 并刷新版本清单
 - `src/AlbumSettings.tsx`：相册设置（目录、扫描、预生成进度）。
 - `src/albumApi.ts` / `src/album.css`：相册接口封装与样式。
 - `android/`：Android WebView 壳（`build.mjs` 免 Gradle 构建，`publish.mjs` 发版到 OSS）。
-- `src-tauri/`：早期桌面版遗留代码，Web 版不需要。
+- `scripts/test-server-hardening.mjs`：服务端安全/健壮性回归（起真实服务，39 项用例）。
+- `public/boot.js`：启动过渡页（外链脚本，避免被页面 CSP 拦截）。
+- 早期 Windows 桌面版（Tauri / MSI / LibVLC 解码器）已移除，只保留 Web + Android 两个形态。

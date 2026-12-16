@@ -8,11 +8,12 @@ import {
 } from "react";
 import {
   invoke,
-  isTauri,
-  listen,
-  getCurrentWebview,
   open,
   uploadOne,
+  isTaskCancelled,
+  clearTaskCancelled,
+  accountsOf,
+  fetchAuth,
   type WebUser,
 } from "./webApi";
 import AccountPanel from "./AccountPanel";
@@ -38,6 +39,7 @@ import {
   List,
   ListChecks,
   Images,
+  Palette,
   LoaderCircle,
   MoreHorizontal,
   PanelRightClose,
@@ -52,7 +54,6 @@ import {
   X,
   Link,
   Pencil,
-  Grip,
   LogOut,
   CheckCircle2,
   History,
@@ -87,8 +88,13 @@ import AuditPanel from "./AuditPanel";
 
 import { restoreSession } from "./session";
 import useIsMobile from "./useIsMobile";
-
-const desktop = isTauri();
+import MobileTabIcon from "./MobileTabIcon";
+import {
+  MOBILE_COLORS,
+  applyMobileColor,
+  readMobileColor,
+  type MobileColorKey,
+} from "./mobileColor";
 
 /* 双击这些扩展名时打开独立预览页 /preview.html，其余类型仍然弹"属性"面板 */
 const PREVIEW_EXTENSIONS = new Set([
@@ -142,8 +148,11 @@ export default function App() {
   const [albumSettings, setAlbumSettings] = useState(false);
   const albumBack = useRef<(() => boolean) | null>(null);
   const [sheet, setSheet] = useState<null | {
-    kind: "entry" | "page" | "create";
+    kind: "entry" | "page" | "create" | "color";
   }>(null);
+  const [mobileColor, setMobileColor] = useState<MobileColorKey>(() =>
+    readMobileColor(),
+  );
   const [searchOpen, setSearchOpen] = useState(false);
   const [treeRevision, setTreeRevision] = useState(0);
   const [treeListing, setTreeListing] = useState<{
@@ -200,7 +209,6 @@ export default function App() {
   const [addressEdit, setAddressEdit] = useState(false);
   const [address, setAddress] = useState("");
   const [dragOver, setDragOver] = useState(false);
-  const [prepared, setPrepared] = useState<Record<string, string>>({});
   const [favorites, setFavorites] = useState<{ id: string; path: string }[]>(
     () => {
       try {
@@ -212,6 +220,27 @@ export default function App() {
       }
     },
   );
+  useEffect(() => {
+    applyMobileColor(mobileColor);
+  }, [mobileColor]);
+  /* 首屏就绪后收起启动过渡页（index.html 的 #boot 和安卓原生过渡页） */
+  useEffect(() => {
+    if (starting) return;
+    const w = window as unknown as {
+      __fdBootStatus?: (text: string) => void;
+      __fdBootDone?: () => void;
+      FileDeskBridge?: { hideBoot?: () => void };
+    };
+    const timer = setTimeout(() => {
+      w.__fdBootDone?.();
+      try {
+        w.FileDeskBridge?.hideBoot?.();
+      } catch {
+        /* 桥不可用无所谓 */
+      }
+    }, 80);
+    return () => clearTimeout(timer);
+  }, [starting]);
   const request = useRef(0);
   const anchor = useRef(0);
   const activeRef = useRef(active);
@@ -297,7 +326,8 @@ export default function App() {
   const currentName = path === "/" ? "挂载目录" : path.split("/").pop();
   const running = transfers.filter((t) => t.status === "running").length;
   const reloadAccounts = async () => {
-    const items = desktop ? await invoke<Account[]>("accounts") : [];
+    const auth = await fetchAuth();
+    const items = accountsOf(auth);
     setAccounts(items);
     return items;
   };
@@ -305,14 +335,10 @@ export default function App() {
     let alive = true;
     const load = async () => {
       try {
-        const items = desktop ? await invoke<Account[]>("accounts") : [];
+        const auth = await fetchAuth();
         if (!alive) return;
+        const items = accountsOf(auth);
         setAccounts(items);
-        const auth = await invoke<{
-          user: WebUser | null;
-          needsSetup: boolean;
-        }>("auth_state");
-        if (!alive) return;
         setAuthUser(auth.user);
         setNeedsSetup(auth.needsSetup);
         const restored = await restoreSession(
@@ -380,8 +406,15 @@ export default function App() {
       }
     } catch (e) {
       if (n === request.current) {
-        setError(String(e));
+        const message = String(e instanceof Error ? e.message : e);
+        setError(message);
         setEntries([]);
+        /* 会话失效（改了密码/退出全部设备/管理员删号）时不留在假在线状态，直接回登录 */
+        if (message.includes("请先登录")) {
+          setConnected([]);
+          setAccountOpen(true);
+          setToast("登录已过期，请重新登录");
+        }
       }
     } finally {
       if (n === request.current) setBusy(false);
@@ -503,13 +536,24 @@ export default function App() {
     if (clipboard && clipboard.id === active && path !== "/")
       void runOperation(clipboard.action);
   }
+  function cancelTransfer(taskId: string) {
+    void invoke("cancel_transfer", { taskId }).then(() =>
+      setTransfers((list) =>
+        list.map((x) =>
+          x.id === taskId && x.status === "running"
+            ? { ...x, status: "error", error: "已取消" }
+            : x,
+        ),
+      ),
+    );
+  }
   async function task(
     name: string,
     direction: "upload" | "download",
     fn: (id: string) => Promise<unknown>,
-    destination?: string,
   ) {
     const id = newTaskId();
+    clearTaskCancelled(id);
     setTransfers((t) => [
       { id, name, direction, done: 0, total: 0, status: "running" },
       ...t,
@@ -518,28 +562,19 @@ export default function App() {
     try {
       const result = await fn(id);
       setTransfers((t) =>
-        t.map((x) =>
-          x.id === id
-            ? {
-                ...x,
-                status: "done",
-                localPath:
-                  direction === "download"
-                    ? destination ||
-                      (typeof result === "string" ? result : undefined)
-                    : undefined,
-              }
-            : x,
-        ),
+        t.map((x) => (x.id === id ? { ...x, status: "done" } : x)),
       );
       return result;
     } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
       setTransfers((t) =>
         t.map((x) =>
-          x.id === id ? { ...x, status: "error", error: String(e) } : x,
+          x.id === id ? { ...x, status: "error", error: message } : x,
         ),
       );
       return null;
+    } finally {
+      clearTaskCancelled(id);
     }
   }
   async function uploadPaths(files: File[]) {
@@ -556,72 +591,131 @@ export default function App() {
     if (!files.length) return;
     const name =
       files.length === 1 ? files[0].name : `${files.length} 个上传项目`;
-    await task(name, "upload", async () => {
-      for (const file of files) {
-        const relative =
-          (file as File & { webkitRelativePath?: string }).webkitRelativePath ||
-          file.name;
-        const segments = relative.split("/").filter(Boolean);
+    const perFile = files.map((file) => ({
+      file,
+      relative:
+        (file as File & { webkitRelativePath?: string }).webkitRelativePath ||
+        file.name,
+    }));
+    const totalBytes = perFile.reduce((sum, item) => sum + item.file.size, 0);
+    /* 已完成的字节 + 当前并发批次正在上传的字节，用来算整体进度 */
+    const doneBytes = new Map<number, number>();
+    const publishProgress = (taskId: string) => {
+      let loaded = 0;
+      for (const value of doneBytes.values()) loaded += value;
+      setTransfers((t) =>
+        t.map((x) =>
+          x.id === taskId && x.status === "running"
+            ? { ...x, done: loaded, total: totalBytes }
+            : x,
+        ),
+      );
+    };
+    await task(name, "upload", async (taskId) => {
+      const ensureDir = async (directory: string, segment: string) => {
+        try {
+          await invoke("operate", {
+            id,
+            action: "mkdir",
+            paths: [],
+            destination: directory,
+            name: segment,
+          });
+        } catch {
+          // 目录已存在，继续往下一级
+        }
+      };
+      /** 先把整个批次的目录结构建好，再并发上传文件，避免并发 mkdir 互相打架 */
+      const plans: { file: File; directory: string; fileName: string }[] = [];
+      const created = new Set<string>();
+      for (const item of perFile) {
+        const segments = item.relative.split("/").filter(Boolean);
         let directory = destination;
         for (const segment of segments.slice(0, -1)) {
+          const parentDir = directory;
           directory = `${directory.replace(/\/+$/, "")}/${segment}`;
-          try {
-            await invoke("operate", {
-              id,
-              action: "mkdir",
-              paths: [],
-              destination: directory,
-              name: segment,
-            });
-          } catch {
-            // Directory already exists; keep walking.
-          }
+          if (created.has(directory)) continue;
+          created.add(directory);
+          await ensureDir(parentDir, segment);
         }
-        const fileName = segments[segments.length - 1] || file.name;
-        const target = `${directory.replace(/\/+$/, "")}/${fileName}`;
-        await uploadOne(id, target, fileName, file);
+        plans.push({
+          file: item.file,
+          directory,
+          fileName: segments[segments.length - 1] || item.file.name,
+        });
       }
+      let cursor = 0;
+      const worker = async () => {
+        while (cursor < plans.length) {
+          if (isTaskCancelled(taskId)) throw new Error("已取消");
+          const index = cursor++;
+          const plan = plans[index];
+          const target = `${plan.directory.replace(/\/+$/, "")}/${plan.fileName}`;
+          await uploadOne(id, target, plan.fileName, plan.file, {
+            taskId,
+            onProgress: (loaded) => {
+              doneBytes.set(index, Math.min(loaded, plan.file.size));
+              publishProgress(taskId);
+            },
+          });
+          doneBytes.set(index, plan.file.size);
+          publishProgress(taskId);
+        }
+      };
+      /* 并发 3 路：NAS 上行有限，太多并发反而互相抢带宽、增加内存占用 */
+      const concurrency = Math.min(3, plans.length);
+      const results = await Promise.allSettled(
+        Array.from({ length: concurrency }, () => worker()),
+      );
+      const failed = results.find((r) => r.status === "rejected");
+      if (failed) throw (failed as PromiseRejectedResult).reason;
       return undefined;
     });
     if (activeRef.current === id && pathRef.current === destination)
       await refresh();
   }
+  /* 桌面浏览器拖拽上传：直接监听 window 的 drag 事件（早先套在 Tauri 桥里，Web 版用的就是这套 DOM 实现） */
   const uploadRef = useRef(uploadPaths);
   uploadRef.current = uploadPaths;
   useEffect(() => {
-    if (!desktop) return;
-    let dead = false;
-    const offs: (() => void)[] = [];
-    getCurrentWebview()
-      .onDragDropEvent((event) => {
-        const payload = event.payload;
-        if (payload.type === "enter" || payload.type === "over")
-          setDragOver(true);
-        else setDragOver(false);
-        if (payload.type === "drop")
-          void uploadRef.current(payload.paths || []);
-      })
-      .then((off) => {
-        if (dead) off();
-        else offs.push(off);
-      });
-    listen<Partial<Transfer> & { id: string }>("transfer-progress", (event) =>
-      setTransfers((t) =>
-        t.map((x) =>
-          x.id === event.payload.id && x.status === "running"
-            ? { ...x, ...event.payload, status: "running" }
-            : x,
-        ),
-      ),
-    ).then((off) => {
-      if (dead) off();
-      else offs.push(off);
-    });
-    return () => {
-      dead = true;
-      offs.forEach((off) => off());
+    let depth = 0;
+    const inside = (event: DragEvent) =>
+      Boolean((event.target as Element | null)?.closest?.(".app"));
+    const enter = (event: DragEvent) => {
+      if (!event.dataTransfer?.types?.includes("Files")) return;
+      event.preventDefault();
+      depth++;
+      if (online) setDragOver(true);
     };
-  }, []);
+    const over = (event: DragEvent) => {
+      if (!event.dataTransfer?.types?.includes("Files")) return;
+      event.preventDefault();
+      if (online) setDragOver(true);
+    };
+    const leave = (event: DragEvent) => {
+      if (!event.dataTransfer?.types?.includes("Files")) return;
+      depth = Math.max(0, depth - 1);
+      if (depth === 0 || (!event.relatedTarget && inside(event) === false))
+        setDragOver(false);
+    };
+    const drop = (event: DragEvent) => {
+      if (!event.dataTransfer?.files?.length) return;
+      event.preventDefault();
+      depth = 0;
+      setDragOver(false);
+      void uploadRef.current(Array.from(event.dataTransfer.files));
+    };
+    window.addEventListener("dragenter", enter);
+    window.addEventListener("dragover", over);
+    window.addEventListener("dragleave", leave);
+    window.addEventListener("drop", drop);
+    return () => {
+      window.removeEventListener("dragenter", enter);
+      window.removeEventListener("dragover", over);
+      window.removeEventListener("dragleave", leave);
+      window.removeEventListener("drop", drop);
+    };
+  }, [online]);
   async function chooseUpload(directory = false) {
     if (!online) {
       setToast("登录后即可上传文件或文件夹");
@@ -649,17 +743,13 @@ export default function App() {
       picked.length === 1 && !picked[0].isdir
         ? picked[0].name
         : `${picked.length === 1 ? picked[0].name : "FileDesk-下载"}.zip`;
-    await task(
-      name,
-      "download",
-      (taskId) =>
-        invoke("download", {
-          id: active,
-          paths: selected,
-          destination: name,
-          taskId,
-        }),
-      name,
+    await task(name, "download", (taskId) =>
+      invoke("download", {
+        id: active,
+        paths: selected,
+        destination: name,
+        taskId,
+      }),
     );
   }
   /* 相册多选下载：路径由相册给，不经过文件列表的选中态 */
@@ -673,39 +763,14 @@ export default function App() {
       paths.length === 1
         ? paths[0].split("/").pop() || "download"
         : `FileDesk-相册-${paths.length}项.zip`;
-    await task(
-      name,
-      "download",
-      (taskId) =>
-        invoke("download", {
-          id: active,
-          paths,
-          destination: name,
-          taskId,
-        }),
-      name,
-    );
-  }
-  async function prepare() {
-    if (picked.length !== 1 || picked[0].isdir) return;
-    if (!online) {
-      setToast("原生拖出需要登录并先缓存文件");
-      return;
-    }
-    const item = picked[0],
-      key = active + item.path;
-    const result = await task(item.name, "download", (taskId) =>
-      invoke<string>("prepare_drag", {
+    await task(name, "download", (taskId) =>
+      invoke("download", {
         id: active,
-        path: item.path,
-        name: item.name,
+        paths,
+        destination: name,
         taskId,
       }),
     );
-    if (typeof result === "string") {
-      setPrepared((p) => ({ ...p, [key]: result }));
-      setToast("文件已就绪，按住文件右侧的拖拽按钮，拖到资源管理器");
-    }
   }
   async function share() {
     if (!online) {
@@ -732,8 +797,6 @@ export default function App() {
   visibleRef.current = visible;
   const selectedRef = useRef(selected);
   selectedRef.current = selected;
-  const preparedRef = useRef(prepared);
-  preparedRef.current = prepared;
   const openRef = useRef(openEntry);
   openRef.current = openEntry;
   const handleOpen = useCallback((entry: Entry) => {
@@ -797,17 +860,6 @@ export default function App() {
     );
     navigator.vibrate?.(15);
   }, []);
-  const handlePrepare = useCallback(
-    (entry: Entry, event: React.PointerEvent) => {
-      event.stopPropagation();
-      const ready = preparedRef.current[activeRef.current + entry.path];
-      if (!ready) return;
-      void invoke("native_drag", { paths: [ready] }).catch((error) =>
-        setError(String(error)),
-      );
-    },
-    [],
-  );
   const keys = useRef<(e: KeyboardEvent) => void>(() => {});
   keys.current = (e) => {
     if (
@@ -938,7 +990,7 @@ export default function App() {
         setAlbumOpen(false);
         return "1";
       }
-      if (mobileTab === "album") {
+      if (mobileTab === "album" || mobileTab === "star") {
         setMobileTab("files");
         return "1";
       }
@@ -1057,16 +1109,6 @@ export default function App() {
         重命名<span>F2</span>
       </button>
       <button
-        disabled={picked.length !== 1 || picked[0]?.isdir}
-        onClick={() => {
-          void prepare();
-          setContext(null);
-        }}
-      >
-        <Grip />
-        准备拖出到桌面
-      </button>
-      <button
         disabled={!picked.length}
         onClick={() => {
           void share();
@@ -1139,13 +1181,13 @@ export default function App() {
           <>
             <button
               className="m-icon"
-              aria-label={path === "/" ? "挂载目录" : "返回上级"}
+              aria-label={path === "/" ? "收藏" : "返回上级"}
               onClick={() => {
                 if (path === "/") setMobileTab("star");
                 else navigate(parent(path));
               }}
             >
-              {path === "/" ? <HardDrive size={21} /> : <ChevronLeft size={24} />}
+              {path === "/" ? <Star size={21} fill="currentColor" strokeWidth={1.4} /> : <ChevronLeft size={24} />}
             </button>
             <div className="m-title">
               <b>{currentName}</b>
@@ -1266,7 +1308,14 @@ export default function App() {
 
   const mobileStarPage = (
     <div className="m-page">
-      <div className="m-page-head">
+      <div className="m-page-head m-page-head-back">
+        <button
+          className="m-icon"
+          aria-label="返回文件"
+          onClick={() => setMobileTab("files")}
+        >
+          <ChevronLeft size={24} />
+        </button>
         <h2>收藏与位置</h2>
       </div>
       <div className="m-page-body">
@@ -1346,9 +1395,7 @@ export default function App() {
                 <button
                   className="m-icon"
                   aria-label="取消传输"
-                  onClick={() =>
-                    void invoke("cancel_transfer", { taskId: t.id })
-                  }
+                  onClick={() => cancelTransfer(t.id)}
                 >
                   <X size={16} />
                 </button>
@@ -1396,6 +1443,7 @@ export default function App() {
         FileDeskBridge?: {
           checkUpdate?: () => void;
           openSettings?: () => void;
+          setThemeColor?: (value: string) => void;
           getVersion?: () => string;
           getServerUrl?: () => string;
         };
@@ -1478,15 +1526,6 @@ export default function App() {
             <ChevronRight size={16} />
           </button>
         )}
-        <div className="m-group">外观</div>
-        <div className="m-row">
-          <RefreshCw size={18} />
-          <span className="m-row-text">
-            <b>主题</b>
-            <span>跟随系统或手动切换</span>
-          </span>
-          <ThemeControl />
-        </div>
         {appBridge && appMeta && (
           <>
             <div className="m-group">应用</div>
@@ -1508,11 +1547,34 @@ export default function App() {
             </button>
           </>
         )}
+        <div className="m-group">外观</div>
+        <button
+          className="m-row m-row-color"
+          onClick={() => setSheet({ kind: "color" })}
+        >
+          <Palette size={18} />
+          <span className="m-row-text">
+            <b>主题颜色</b>
+            <span>
+              {MOBILE_COLORS.find((c) => c.key === mobileColor)?.label || "蓝"} ·
+              当前
+            </span>
+          </span>
+          <span
+            className="m-color-dot"
+            style={{
+              background:
+                MOBILE_COLORS.find((c) => c.key === mobileColor)?.hex ||
+                "#4d86e8",
+            }}
+          />
+          <ChevronRight size={16} />
+        </button>
         <div className="m-group">关于</div>
         <div className="m-row">
           <Info size={18} />
           <span className="m-row-text">
-            <b>FileDesk</b>
+            <b>蓝乔文件</b>
             <span>{online ? location.host : "未连接服务器"}</span>
           </span>
         </div>
@@ -1529,7 +1591,7 @@ export default function App() {
           setSheet(null);
         }}
       >
-        <Folder size={20} />
+        <MobileTabIcon name="files" active={mobileTab === "files"} />
         <span>文件</span>
       </button>
       <button
@@ -1540,19 +1602,8 @@ export default function App() {
           setSelected([]);
         }}
       >
-        <Images size={20} />
+        <MobileTabIcon name="album" active={mobileTab === "album"} />
         <span>相册</span>
-      </button>
-      <button
-        className={`m-tab ${mobileTab === "star" ? "on" : ""}`}
-        onClick={() => {
-          setMobileTab("star");
-          setSheet(null);
-          setSelected([]);
-        }}
-      >
-        <Star size={20} />
-        <span>收藏</span>
       </button>
       <button
         className={`m-tab ${mobileTab === "transfer" ? "on" : ""}`}
@@ -1562,7 +1613,7 @@ export default function App() {
           setSelected([]);
         }}
       >
-        <ArrowDownToLine size={20} />
+        <MobileTabIcon name="transfer" active={mobileTab === "transfer"} />
         <span>传输</span>
         {running > 0 && <b>{running}</b>}
       </button>
@@ -1574,7 +1625,7 @@ export default function App() {
           setSelected([]);
         }}
       >
-        <User size={20} />
+        <MobileTabIcon name="me" active={mobileTab === "me"} />
         <span>我的</span>
       </button>
     </div>
@@ -1700,6 +1751,49 @@ export default function App() {
               新建文件夹
             </button>
           </div>
+        </>
+      );
+    }
+    if (sheet.kind === "color") {
+      return (
+        <>
+          <div className="m-sheet-head">
+            <span className="m-sheet-icon">
+              <Palette size={20} />
+            </span>
+            <span className="m-sheet-title">
+              <b>主题颜色</b>
+              <span>只改强调色，米白底色保持不变</span>
+            </span>
+          </div>
+          <div className="m-colors">
+            {MOBILE_COLORS.map((color) => (
+              <button
+                key={color.key}
+                className={`m-color ${mobileColor === color.key ? "on" : ""}`}
+                aria-pressed={mobileColor === color.key}
+                onClick={() => {
+                  setMobileColor(color.key);
+                  setSheet(null);
+                }}
+              >
+                <span
+                  className="m-color-circle"
+                  style={{ background: color.hex }}
+                >
+                  {mobileColor === color.key && <CheckCircle2 size={20} />}
+                </span>
+                <b>{color.label}</b>
+                <i>{color.hint}</i>
+              </button>
+            ))}
+          </div>
+          <button
+            className="m-colors-done"
+            onClick={closeSheet}
+          >
+            完成
+          </button>
         </>
       );
     }
@@ -1939,9 +2033,11 @@ export default function App() {
       >
         <div className="m-grab" />
         {sheetView}
-        <button className="m-sheet-cancel" onClick={closeSheet}>
-          取消
-        </button>
+        {sheet.kind !== "color" && (
+          <button className="m-sheet-cancel" onClick={closeSheet}>
+            取消
+          </button>
+        )}
       </div>
     </div>
   ) : null;
@@ -1957,7 +2053,7 @@ export default function App() {
           <span className="brand-icon">
             <Folder size={23} />
           </span>
-          <b>FileDesk</b>
+          <b>蓝乔文件</b>
         </div>
         <button
           disabled={starting}
@@ -2389,12 +2485,10 @@ export default function App() {
                   thumbWidth={
                     gridSize === "huge" ? 560 : gridSize === "large" ? 420 : 360
                   }
-                  prepared={!!prepared[active + entry.path]}
                   mediaRevision={mediaRevision}
                   onOpen={handleOpen}
                   onSelect={handleSelect}
                   onMenu={handleMenu}
-                  onPrepare={handlePrepare}
                   touch={mobile}
                   selecting={selected.length > 0}
                   onTap={handleTap}
@@ -2493,29 +2587,11 @@ export default function App() {
                       )}
                     </div>
                     {t.status === "done" ? (
-                      t.direction === "download" && t.localPath ? (
-                        <button
-                          className="reveal-download"
-                          title="打开文件位置"
-                          aria-label={`打开文件位置：${t.name}`}
-                          onClick={() =>
-                            void invoke("reveal_download", {
-                              path: t.localPath,
-                            }).catch((e) => setToast(String(e)))
-                          }
-                        >
-                          <FolderOpen size={16} />
-                          <span>打开文件位置</span>
-                        </button>
-                      ) : (
-                        <CheckCircle2 size={17} className="success" />
-                      )
+                      <CheckCircle2 size={17} className="success" />
                     ) : t.status === "running" ? (
                       <button
                         title="取消传输"
-                        onClick={() =>
-                          void invoke("cancel_transfer", { taskId: t.id })
-                        }
+                        onClick={() => cancelTransfer(t.id)}
                       >
                         <X size={15} />
                       </button>

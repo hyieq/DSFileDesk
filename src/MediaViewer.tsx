@@ -29,8 +29,6 @@ import {
   Maximize,
   Pause,
   Play,
-  RectangleHorizontal,
-  RectangleVertical,
   X,
 } from "lucide-react";
 import {
@@ -81,9 +79,12 @@ export type MediaItem = {
 export type MediaSource = "album" | "fs";
 
 function previewUrl(item: MediaItem, width: number, source: MediaSource) {
+  /* 带上拍摄时间/修改时间作版本参数：服务端缩略图是一年 immutable 缓存，
+     文件被覆盖后不带版本会一直显示旧图（和网格 MediaThumbnail 的 &v= 对齐） */
+  const stamp = item.takenAt ? `&v=${Math.floor(Number(item.takenAt) || 0)}` : "";
   return source === "album"
     ? `/api/album/photo?path=${encodeURIComponent(item.path)}&w=${width}`
-    : `/api/fs/thumb?path=${encodeURIComponent(item.path)}&w=${width}`;
+    : `/api/fs/thumb?path=${encodeURIComponent(item.path)}&w=${width}${stamp}`;
 }
 
 function originalUrl(item: MediaItem) {
@@ -356,43 +357,6 @@ export default function MediaViewer({
     if (node.paused) void node.play().catch(() => {});
     else node.pause();
   }, []);
-
-  /**
-   * 横竖屏切换（铺满 / 完整）。
-   *
-   * 不旋转画面，只在两种显示方式之间切：
-   *   - 竖屏（默认）：完整显示整张照片，留黑边也不裁切
-   *   - 横屏：放大到铺满整个屏幕，可能裁掉边缘
-   * 切到铺满时按 contain 的实际显示比例算出刚好盖满屏幕的倍率，
-   * 并用 clampPan 收一次边界，避免放大后立刻被拖出空白。
-   */
-  const toggleOrientation = useCallback(() => {
-    setTransform((t) => {
-      if (t.scale > 1.02) return { ...IDENTITY, rotate: t.rotate };
-      const box = stageSize();
-      if (!natural.width || !natural.height || !box.width || !box.height)
-        return { ...IDENTITY, rotate: t.rotate };
-      /* 1 倍时 contain 的显示尺寸，铺满需要在此基础上再放大 */
-      const fit = Math.min(
-        box.width / natural.width,
-        box.height / natural.height,
-        1,
-      );
-      const cover = Math.max(
-        box.width / (natural.width * fit),
-        box.height / (natural.height * fit),
-      );
-      /* 最多放大到原图像素本身：1×1 这类小图铺满只会糊成一团，
-         正常大图（6000px）远达不到这个上限，不受影响。 */
-      const limited = Math.min(cover, 1 / fit);
-      if (limited <= 1.02) return { ...IDENTITY, rotate: t.rotate };
-      return clampPan(
-        { ...IDENTITY, scale: clampScale(limited), rotate: t.rotate },
-        box,
-        natural,
-      );
-    });
-  }, [natural]);
 
   /* ---------------------------------------------------------------- 手势 */
 
@@ -807,65 +771,68 @@ export default function MediaViewer({
                 : "none",
             }}
           >
-            <div className="mv-slot">
-              {prev?.kind === "image" && (
-                <img
-                  className="mv-image mv-image-side"
-                  src={previewUrl(prev, 2048, source)}
-                  alt=""
-                  draggable={false}
-                />
-              )}
-            </div>
-            <div className="mv-slot">
-              <img
-                key={item.path}
-                ref={currentImage}
-                className="mv-image"
-                src={imageSrc}
-                alt={item.name}
-                draggable={false}
-                style={{
-                  transform: `translate(${transform.x}px, ${transform.y}px) scale(${transform.scale}) rotate(${transform.rotate}deg)`,
-                  transition: imgAnim ? "transform 0.22s ease-out" : "none",
-                }}
-                onLoad={onImageLoad}
-                onError={() => {
-                  if (quality === "original") {
-                    /* 原图失败（RAW/HEIC 这类浏览器解不了）就退回预览，别把画面弄成空白 */
-                    setOriginalPath("");
-                    return;
-                  }
-                  /* 预览也失败：服务端和浏览器都解不了。时间轴里还有别的图就跳下一张 */
-                  const other = items.findIndex(
-                    (one, at) => at !== index && one.kind === "image",
-                  );
-                  if (other >= 0) {
-                    setNotice(`${item.name} 的格式解不了，已跳到下一张`);
-                    step(other > index ? 1 : -1);
-                    return;
-                  }
-                  setError(
-                    "这个格式服务端和浏览器都解不了，可以下载后用本地应用打开。",
-                  );
-                }}
-              />
-              {loading && (
-                <div className="mv-spinner">
-                  <LoaderCircle className="spin" size={26} />
+            {/* 三个槽按「绝对下标」做 key，而不是每次重新渲染 prev/current/next：
+               翻页时新居中的那张图原本就是右侧的下一张，靠 key 复用已有 <img> 节点
+               （已经解码、已经绘制过），不会因为卸载重建而闪一帧黑。 */}
+            {[index - 1, index, index + 1].map((at) => {
+              const one = items[at];
+              const center = at === index;
+              if (!one || one.kind !== "image") {
+                return <div className="mv-slot" key={`slot-${at}`} />;
+              }
+              if (!center) {
+                return (
+                  <div className="mv-slot" key={`slot-${at}`}>
+                    <img
+                      className="mv-image mv-image-side"
+                      src={previewUrl(one, 2048, source)}
+                      alt=""
+                      draggable={false}
+                    />
+                  </div>
+                );
+              }
+              return (
+                <div className="mv-slot" key={`slot-${at}`}>
+                  <img
+                    ref={currentImage}
+                    className="mv-image"
+                    src={imageSrc}
+                    alt={one.name}
+                    draggable={false}
+                    style={{
+                      transform: `translate(${transform.x}px, ${transform.y}px) scale(${transform.scale}) rotate(${transform.rotate}deg)`,
+                      transition: imgAnim ? "transform 0.22s ease-out" : "none",
+                    }}
+                    onLoad={onImageLoad}
+                    onError={() => {
+                      if (quality === "original") {
+                        /* 原图失败（RAW/HEIC 这类浏览器解不了）就退回预览，别把画面弄成空白 */
+                        setOriginalPath("");
+                        return;
+                      }
+                      /* 预览也失败：服务端和浏览器都解不了。时间轴里还有别的图就跳下一张 */
+                      const other = items.findIndex(
+                        (a, i) => i !== index && a.kind === "image",
+                      );
+                      if (other >= 0) {
+                        setNotice(`${one.name} 的格式解不了，已跳到下一张`);
+                        step(other > index ? 1 : -1);
+                        return;
+                      }
+                      setError(
+                        "这个格式服务端和浏览器都解不了，可以下载后用本地应用打开。",
+                      );
+                    }}
+                  />
+                  {loading && (
+                    <div className="mv-spinner">
+                      <LoaderCircle className="spin" size={26} />
+                    </div>
+                  )}
                 </div>
-              )}
-            </div>
-            <div className="mv-slot">
-              {next?.kind === "image" && (
-                <img
-                  className="mv-image mv-image-side"
-                  src={previewUrl(next, 2048, source)}
-                  alt=""
-                  draggable={false}
-                />
-              )}
-            </div>
+              );
+            })}
           </div>
         )}
       </div>
@@ -931,20 +898,6 @@ export default function MediaViewer({
             >
               <Maximize size={17} />
               {quality === "original" ? "已显示原图" : "查看原图"}
-            </button>
-          )}
-          {!isVideo && (
-            <button
-              className={`mv-tool${zoomed ? " on" : ""}`}
-              onClick={toggleOrientation}
-              aria-label={zoomed ? "切换为竖屏完整显示" : "切换为横屏铺满"}
-            >
-              {zoomed ? (
-                <RectangleVertical size={17} />
-              ) : (
-                <RectangleHorizontal size={17} />
-              )}
-              {zoomed ? "竖屏" : "横屏"}
             </button>
           )}
           {onDownload && (

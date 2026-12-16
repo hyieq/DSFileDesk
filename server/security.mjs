@@ -2,7 +2,8 @@
  * 安全基础设施：安全响应头、审计日志、登录限速、客户端识别。
  *
  * 环境变量：
- *   FN_TRUST_PROXY   置 1 时信任 X-Forwarded-For / X-Forwarded-Proto（放在反代后面才开）
+ *   FN_TRUST_PROXY   0 关闭；1 信任所有来源（兼容旧行为）；也可填反代地址列表
+ *                    （如 172.17.0.1,127.0.0.1），只信任这些来源的 X-Forwarded-* 头
  *   FN_SECURE_COOKIE 置 1 时强制给会话 Cookie 加 Secure（没有 TLS 时不要开）
  */
 import fs from "node:fs";
@@ -100,23 +101,28 @@ export function audit(event) {
   }
 }
 
-/** 倒序读取最近 limit 条审计记录。 */
+/** 倒序读取最近 limit 条审计记录，当前文件不够时继续读轮转出来的旧文件。 */
 export function readAudit(limit = 200) {
   const want = Math.min(2000, Math.max(1, Number(limit) || 200));
-  let text = "";
-  try {
-    text = fs.readFileSync(auditFile(), "utf8");
-  } catch {
-    return [];
-  }
-  const lines = text.split("\n").filter(Boolean);
   const out = [];
-  for (let i = lines.length - 1; i >= 0 && out.length < want; i--) {
+  const files = [auditFile()];
+  for (let i = 1; i <= AUDIT_KEEP; i++) files.push(`${auditFile()}.${i}`);
+  for (const file of files) {
+    let text = "";
     try {
-      out.push(JSON.parse(lines[i]));
+      text = fs.readFileSync(file, "utf8");
     } catch {
-      /* 跳过损坏行 */
+      continue;
     }
+    const lines = text.split("\n").filter(Boolean);
+    for (let i = lines.length - 1; i >= 0 && out.length < want; i--) {
+      try {
+        out.push(JSON.parse(lines[i]));
+      } catch {
+        /* 跳过损坏行 */
+      }
+    }
+    if (out.length >= want) break;
   }
   return out;
 }
@@ -140,24 +146,41 @@ function prune(now) {
   for (const key of [...buckets.keys()]) recent(key, now);
 }
 
+/** 通用闸门：key 在 WINDOW_MS 内最多失败 max 次。 */
+export function guard(key, max) {
+  const now = Date.now();
+  prune(now);
+  const list = recent(key, now);
+  if (list.length < max) return { allowed: true, retryAfter: 0 };
+  return {
+    allowed: false,
+    retryAfter: Math.ceil((list[0] + WINDOW_MS - now) / 1000),
+  };
+}
+
+export function noteFailure(key) {
+  const now = Date.now();
+  const list = buckets.get(key) || [];
+  list.push(now);
+  buckets.set(key, list);
+}
+
+export function clearFailures(key) {
+  buckets.delete(key);
+}
+
 /**
  * 登录闸门：同一账号 10 分钟内最多错 5 次，同一 IP 最多错 20 次。
  * 超限返回 { allowed:false, retryAfter }（秒）。
  */
 export function loginGuard(ip, username) {
-  const now = Date.now();
-  prune(now);
   let retryAfter = 0;
   for (const [key, max] of [
     [`ip:${ip}`, MAX_PER_IP],
     [`acct:${String(username || "").toLowerCase()}`, MAX_PER_ACCOUNT],
   ]) {
-    const list = recent(key, now);
-    if (list.length >= max)
-      retryAfter = Math.max(
-        retryAfter,
-        Math.ceil((list[0] + WINDOW_MS - now) / 1000),
-      );
+    const result = guard(key, max);
+    if (!result.allowed) retryAfter = Math.max(retryAfter, result.retryAfter);
   }
   return retryAfter > 0
     ? { allowed: false, retryAfter }
@@ -165,19 +188,12 @@ export function loginGuard(ip, username) {
 }
 
 export function noteLoginFailure(ip, username) {
-  const now = Date.now();
-  for (const key of [
-    `ip:${ip}`,
-    `acct:${String(username || "").toLowerCase()}`,
-  ]) {
-    const list = buckets.get(key) || [];
-    list.push(now);
-    buckets.set(key, list);
-  }
+  noteFailure(`ip:${ip}`);
+  noteFailure(`acct:${String(username || "").toLowerCase()}`);
 }
 
 export function clearLoginFailures(ip, username) {
-  buckets.delete(`acct:${String(username || "").toLowerCase()}`);
+  clearFailures(`acct:${String(username || "").toLowerCase()}`);
 }
 
 /* ------------------------------------------------------------------ 降权 */
@@ -217,28 +233,66 @@ export function dropPrivileges() {
 
 const flag = (name) =>
   /^(1|true|yes|on)$/i.test(String(process.env[name] || ""));
-const TRUST_PROXY = flag("FN_TRUST_PROXY");
+
+/**
+ * 代理信任配置：
+ *   FN_TRUST_PROXY 未设 / 0   不信任任何转发头
+ *   FN_TRUST_PROXY=1          信任所有来源（兼容旧行为）
+ *   FN_TRUST_PROXY=<ip,...>   只信任列出的反代地址（推荐）
+ */
+const TRUST_PROXY_RAW = String(process.env.FN_TRUST_PROXY || "").trim();
+const TRUST_PROXY_ALL = /^(1|true|yes|on)$/i.test(TRUST_PROXY_RAW);
+const TRUSTED_PROXIES = new Set(
+  TRUST_PROXY_RAW.split(",")
+    .map((item) => item.trim())
+    .filter((item) => item && !/^(1|true|yes|on|0|false|no|off)$/i.test(item)),
+);
+
+function normalizeIp(value) {
+  const text = String(value || "").trim();
+  if (text.startsWith("::ffff:")) return text.slice(7);
+  return text;
+}
+
+function peerIsTrusted(req) {
+  if (!TRUST_PROXY_ALL && !TRUSTED_PROXIES.size) return false;
+  if (TRUST_PROXY_ALL) return true;
+  return TRUSTED_PROXIES.has(normalizeIp(req.socket?.remoteAddress));
+}
+
+/**
+ * 取转发链里最靠近客户端的可信地址：
+ * 反代通常把真实来源追加在 X-Forwarded-For 末尾，客户端自己伪造的值只会在前面。
+ */
+function forwardedClientIp(req) {
+  const chain = String(req.headers["x-forwarded-for"] || "")
+    .split(",")
+    .map((item) => normalizeIp(item))
+    .filter(Boolean);
+  for (let i = chain.length - 1; i >= 0; i--) {
+    if (!TRUSTED_PROXIES.has(chain[i])) return chain[i];
+  }
+  return chain.length ? chain[chain.length - 1] : "";
+}
 
 export function clientIp(req) {
-  if (TRUST_PROXY) {
-    const forwarded = String(req.headers["x-forwarded-for"] || "")
-      .split(",")[0]
-      .trim();
+  if (peerIsTrusted(req)) {
+    const forwarded = forwardedClientIp(req);
     if (forwarded) return forwarded;
   }
-  return req.socket?.remoteAddress || "unknown";
+  return normalizeIp(req.socket?.remoteAddress) || "unknown";
 }
 
 /** 当前请求是否走 HTTPS（用于决定会话 Cookie 要不要加 Secure）。 */
 export function isSecureRequest(req) {
   if (flag("FN_SECURE_COOKIE")) return true;
   if (req.socket?.encrypted) return true;
-  if (TRUST_PROXY) {
-    const proto = String(req.headers["x-forwarded-proto"] || "")
-      .split(",")[0]
-      .trim()
-      .toLowerCase();
-    if (proto === "https") return true;
+  if (peerIsTrusted(req)) {
+    const protos = String(req.headers["x-forwarded-proto"] || "")
+      .split(",")
+      .map((item) => item.trim().toLowerCase())
+      .filter(Boolean);
+    if (protos[protos.length - 1] === "https") return true;
   }
   return false;
 }

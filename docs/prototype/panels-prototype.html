@@ -1,0 +1,110 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"/>
+<style>
+*{box-sizing:border-box} body{margin:0;padding:20px 16px;background:#e9e5dc;font-family:"PingFang SC","Microsoft YaHei","Segoe UI",sans-serif;color:#33344a}
+h1{font-size:18px;margin:0 0 4px} .sub{font-size:12px;color:#77798a;margin:0 0 16px}
+.row{display:flex;gap:16px;flex-wrap:wrap} .col{flex:1;min-width:280px}
+.cap{font-size:12px;font-weight:700;margin:0 0 8px 2px}
+.phone{background:#fff;border-radius:30px;padding:8px;box-shadow:0 16px 36px -16px rgba(40,42,70,.4)}
+.screen{position:relative;height:580px;border-radius:24px;overflow:hidden;background:#f4efe6;display:flex;flex-direction:column;
+ --ink:#33344a;--muted:#8a8da1;--accent:#4f5fd6;--soft:#e8ebfb;--card:#fffdf8;--line:#ece5d8;--fg:#8a7ff0}
+.stat{height:20px;display:flex;justify-content:space-between;padding:0 14px;font-size:10px;line-height:20px;font-weight:600}
+.top{display:flex;align-items:center;gap:8px;padding:8px 12px 4px}
+.r{width:34px;height:34px;border-radius:50%;background:var(--card);display:grid;place-items:center;color:var(--accent);font-size:15px;box-shadow:0 4px 10px -6px rgba(60,60,90,.35)}
+.tt{flex:1;text-align:center;line-height:1.2}.tt b{display:block;font-size:15px}.tt span{font-size:10px;color:var(--muted)}
+.chips{display:flex;gap:6px;padding:2px 12px 8px}
+.ch{font-size:10px;padding:4px 10px;border-radius:999px;background:var(--card);color:var(--muted)} .ch.on{background:var(--accent);color:#fff;font-weight:600}
+.list{padding:4px 12px;display:flex;flex-direction:column;gap:8px}
+.item{display:flex;align-items:center;gap:10px;background:var(--card);border-radius:16px;padding:9px 12px;box-shadow:0 2px 6px -2px rgba(70,70,100,.10)}
+.ic{width:34px;height:34px;border-radius:11px;background:linear-gradient(145deg,#f3f1e8,#e9edf9);display:grid;place-items:center}
+.ic svg{width:19px;height:19px}.nm{font-size:12.5px;font-weight:600}.sb{font-size:10px;color:var(--muted);margin-top:1px}
+.tabs{position:absolute;left:12px;right:12px;bottom:10px;height:46px;border-radius:20px;background:rgba(255,253,248,.97);display:flex;align-items:center;box-shadow:0 10px 20px -10px rgba(60,60,90,.3)}
+.tab{flex:1;text-align:center;font-size:9px;color:#b4b1a6}.tab svg{width:17px;height:17px;display:block;margin:0 auto 1px}.tab.on{color:var(--accent);font-weight:700}
+.dim{position:absolute;inset:0;background:rgba(46,42,36,.42);backdrop-filter:blur(3px)}
+.sheet{position:absolute;left:0;right:0;bottom:0;background:var(--card);border-radius:26px 26px 0 0;padding:8px 14px 14px;box-shadow:0 -18px 36px -18px rgba(40,36,30,.5)}
+.grab{width:34px;height:4px;border-radius:3px;background:#ded6c6;margin:2px auto 12px}
+.sh-head{display:flex;align-items:center;gap:10px;padding:0 2px 10px}
+.ic.big{width:40px;height:40px;border-radius:13px}
+.sh-head b{display:block;font-size:14px}.sh-head span{display:block;font-size:10px;color:var(--muted);margin-top:2px}
+.path{display:flex;align-items:center;gap:4px;font-size:10.5px;color:var(--muted);padding:8px 2px 8px;border-top:1px solid var(--line)}
+.folders{display:flex;flex-direction:column;gap:7px}
+.frow{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:14px;background:#f4efe6}
+.frow .ic{width:30px;height:30px;border-radius:10px}.frow .ic svg{width:16px;height:16px}
+.frow .nm{font-size:12px}.arr{margin-left:auto;color:#c5beaf;font-size:15px}
+.btns{display:flex;gap:8px;margin-top:12px}
+.btn{flex:1;height:42px;border-radius:15px;display:grid;place-items:center;font-size:12.5px;font-weight:600}
+.btn.ghost{background:#f4efe6;color:#5c5f75}
+.btn.primary{background:var(--accent);color:#fff;box-shadow:0 10px 18px -10px var(--accent)}
+.swatches{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;padding:4px 2px 0}
+.sw{text-align:center}.sw .c{width:54px;height:54px;border-radius:50%;margin:0 auto 6px;box-shadow:0 8px 14px -8px rgba(60,50,30,.4)}
+.sw.sel .c{outline:3px solid var(--ink);outline-offset:3px}
+.sw b{display:block;font-size:12px}.sw span{font-size:10px;color:var(--muted)}
+.mlist{padding:12px 14px;display:flex;flex-direction:column;gap:9px}
+.mrow{display:flex;align-items:center;gap:11px;background:var(--card);border-radius:18px;padding:11px 13px;box-shadow:0 2px 6px -2px rgba(70,70,100,.10)}
+.mrow .ic{width:36px;height:36px;border-radius:12px}.mrow b{font-size:13px;display:block}.mrow span{font-size:10.5px;color:var(--muted)}
+.mrow.on{outline:2px solid var(--accent);outline-offset:-2px}
+</style></head><body>
+<h1>保存位置面板 & 主题颜色设置 · 原型</h1>
+<p class="sub">米白底 #F4EFE6 · 卡片 #FFFDF8 · 主色：蓝 #4F5FD6 / 砖 #C05A3C / 紫 #6A55C9 / 灰 #5F6675</p>
+<div class="row">
+ <div class="col"><p class="cap">① 保存位置面板（底部弹层，替代系统灰白对话框）</p>
+  <div class="phone"><div class="screen">
+    <div class="top"><span class="r">‹</span><div class="tt"><b>相册</b><span>22,591 项</span></div><span class="r">⚙</span><span class="r">取消</span></div>
+    <div class="dim"></div>
+    <div class="sheet">
+      <div class="grab"></div>
+      <div class="sh-head"><span class="ic big"><svg viewBox="0 0 48 40"><path d="M4 32V9c0-2.8 2.2-5 5-5h7.8c1.3 0 2.5.6 3.3 1.7l2.1 2.7h16.6c2.8 0 5 2.2 5 5v19.1c0 2.9-2.3 5.2-5.2 5.2H9.2C6.3 37.7 4 35.4 4 32z" fill="#8a7ff0"/></svg></span>
+        <div style="flex:1"><b>选择保存位置</b><span>下载 · 蓝乔文件 › 照片（上次保存）</span></div></div>
+      <div class="path">下载 / 蓝乔文件</div>
+      <div class="folders">
+        <div class="frow"><span class="ic"><svg viewBox="0 0 48 40"><path d="M4 32V9c0-2.8 2.2-5 5-5h7.8c1.3 0 2.5.6 3.3 1.7l2.1 2.7h16.6c2.8 0 5 2.2 5 5v19.1c0 2.9-2.3 5.2-5.2 5.2H9.2C6.3 37.7 4 35.4 4 32z" fill="#8a7ff0"/></svg></span><div><div class="nm">照片</div><div class="sb">上次保存到这里</div></div><span class="arr">›</span></div>
+        <div class="frow"><span class="ic"><svg viewBox="0 0 48 40"><path d="M4 32V9c0-2.8 2.2-5 5-5h7.8c1.3 0 2.5.6 3.3 1.7l2.1 2.7h16.6c2.8 0 5 2.2 5 5v19.1c0 2.9-2.3 5.2-5.2 5.2H9.2C6.3 37.7 4 35.4 4 32z" fill="#8a7ff0"/></svg></span><div><div class="nm">视频</div><div class="sb">文件夹</div></div><span class="arr">›</span></div>
+        <div class="frow"><span class="ic"><svg viewBox="0 0 48 40"><path d="M4 32V9c0-2.8 2.2-5 5-5h7.8c1.3 0 2.5.6 3.3 1.7l2.1 2.7h16.6c2.8 0 5 2.2 5 5v19.1c0 2.9-2.3 5.2-5.2 5.2H9.2C6.3 37.7 4 35.4 4 32z" fill="#8a7ff0"/></svg></span><div><div class="nm">文档</div><div class="sb">文件夹</div></div><span class="arr">›</span></div>
+      </div>
+      <div class="btns"><div class="btn ghost">上一级</div><div class="btn ghost">其他位置…</div><div class="btn primary">保存到这里</div></div>
+    </div>
+  </div></div>
+ </div>
+ <div class="col"><p class="cap">② 「我的」里新增「主题颜色」</p>
+  <div class="phone"><div class="screen">
+    <div class="top"><span class="r">‹</span><div class="tt"><b>我的</b><span>admin · 已连接</span></div><span class="r">⚙</span></div>
+    <div class="mlist">
+      <div class="mrow"><span class="ic" style="background:#4f5fd6;color:#fff">☁</span><div><b>admin</b><span>admin · 已连接</span></div></div>
+      <div class="mrow"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="#8a7ff0" stroke-width="1.8"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 9h8M8 13h5"/></svg></span><div><b>回收站</b><span>删除的文件 30 天内可还原</span></div></div>
+      <div class="mrow on"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="#4f5fd6" stroke-width="1.8"><circle cx="12" cy="12" r="8"/><path d="M12 8a4 4 0 1 0 0 8"/></svg></span><div><b>主题颜色</b><span>蓝 · 当前</span></div><span class="arr" style="margin-left:auto">›</span></div>
+    </div>
+    <div class="dim"></div>
+    <div class="sheet">
+      <div class="grab"></div>
+      <div style="font-size:14px;font-weight:700;padding:2px 2px 14px">主题颜色</div>
+      <div class="swatches">
+        <div class="sw sel"><div class="c" style="background:#4f5fd6"></div><b>蓝</b><span>清爽</span></div>
+        <div class="sw"><div class="c" style="background:#c05a3c"></div><b>砖</b><span>温和</span></div>
+        <div class="sw"><div class="c" style="background:#6a55c9"></div><b>紫</b><span>安静</span></div>
+        <div class="sw"><div class="c" style="background:#5f6675"></div><b>灰</b><span>素净</span></div>
+      </div>
+      <div class="btns" style="margin-top:16px"><div class="btn primary">完成</div></div>
+    </div>
+  </div></div>
+ </div>
+ <div class="col"><p class="cap">③ 米白底 + 选中的主色（这里示例：砖）</p>
+  <div class="phone"><div class="screen" style="--accent:#c05a3c;--fg:#cf7a5f;--soft:#f7e6dc">
+    <div class="stat"><span>10:41</span><span>▲ ● ▮</span></div>
+    <div class="top"><span class="r">‹</span><div class="tt"><b>WorkShop</b><span>13 项</span></div><span class="r">☰</span><span class="r">⌕</span></div>
+    <div class="chips"><span class="ch">挂载目录</span><span class="ch on">WorkShop</span></div>
+    <div class="list">
+      <div class="item"><span class="ic"><svg viewBox="0 0 48 40"><path d="M4 32V9c0-2.8 2.2-5 5-5h7.8c1.3 0 2.5.6 3.3 1.7l2.1 2.7h16.6c2.8 0 5 2.2 5 5v19.1c0 2.9-2.3 5.2-5.2 5.2H9.2C6.3 37.7 4 35.4 4 32z" fill="#cf7a5f"/></svg></span><div><div class="nm">家庭相册</div><div class="sb">文件夹</div></div></div>
+      <div class="item"><span class="ic"><svg viewBox="0 0 48 40"><path d="M4 32V9c0-2.8 2.2-5 5-5h7.8c1.3 0 2.5.6 3.3 1.7l2.1 2.7h16.6c2.8 0 5 2.2 5 5v19.1c0 2.9-2.3 5.2-5.2 5.2H9.2C6.3 37.7 4 35.4 4 32z" fill="#cf7a5f"/></svg></span><div><div class="nm">项目资料</div><div class="sb">文件夹</div></div></div>
+      <div class="item"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="#cf7a5f" stroke-width="1.8"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/></svg></span><div><div class="nm">会议记录.docx</div><div class="sb">23.4 KB · 今天 09:12</div></div></div>
+      <div class="item"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="#cf7a5f" stroke-width="1.8"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/></svg></span><div><div class="nm">说明.txt</div><div class="sb">12 B · 昨天 18:02</div></div></div>
+    </div>
+    <div class="tabs">
+      <div class="tab on"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>文件</div>
+      <div class="tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="4" y="5" width="16" height="14" rx="2"/><circle cx="9" cy="10" r="1.5"/></svg>相册</div>
+      <div class="tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 4l2.4 5 5.4.7-4 3.8 1 5.4L12 16.3 7.2 18.9l1-5.4-4-3.8 5.4-.7z"/></svg>收藏</div>
+      <div class="tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 4v11m0 0l-4-4m4 4l4-4M5 19h14"/></svg>传输</div>
+      <div class="tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="8" r="3.5"/><path d="M5 20c1-4 4-6 7-6s6 2 7 6"/></svg>我的</div>
+    </div>
+  </div></div>
+ </div>
+</div>
+</body></html>

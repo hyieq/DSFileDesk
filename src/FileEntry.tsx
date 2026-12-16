@@ -1,5 +1,4 @@
 import { memo, useRef } from "react";
-import { Grip } from "lucide-react";
 import { size, type Entry } from "./model";
 import MediaThumbnail from "./MediaThumbnail";
 import FileIcon from "./FileIcon";
@@ -38,12 +37,10 @@ type Props = {
   grid: boolean;
   thumb: boolean;
   thumbWidth: number;
-  prepared: boolean;
   mediaRevision: number;
   onOpen: (entry: Entry) => void;
   onSelect: (entry: Entry, index: number, event: React.MouseEvent) => void;
   onMenu: (entry: Entry, event: React.MouseEvent) => void;
-  onPrepare: (entry: Entry, event: React.PointerEvent) => void;
   /* 触屏：单击打开、长按进多选 */
   touch?: boolean;
   selecting?: boolean;
@@ -58,12 +55,10 @@ function FileEntry({
   grid,
   thumb,
   thumbWidth,
-  prepared,
   mediaRevision,
   onOpen,
   onSelect,
   onMenu,
-  onPrepare,
   touch,
   onTap,
   onLongPress,
@@ -211,19 +206,6 @@ function FileEntry({
             {entry.isdir ? "—" : size(entry.additional?.size)}
           </span>
         </>
-      )}
-      {prepared && (
-        <button
-          className="drag-ready"
-          title="按住并拖到资源管理器"
-          onPointerDown={(event) => {
-            if (event.button !== 0) return;
-            event.stopPropagation();
-            onPrepare(entry, event);
-          }}
-        >
-          <Grip size={16} />
-        </button>
       )}
     </div>
   );

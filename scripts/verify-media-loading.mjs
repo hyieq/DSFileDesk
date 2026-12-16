@@ -199,66 +199,25 @@ try {
   !mediaResponses.some((one) => isOriginal(one.url)),
 );
 
-/* 横竖屏切换：竖屏完整 → 横屏铺满（裁边）→ 再点回竖屏。
-   这时当前图正是 6000×4000 的 quality-large.jpg，铺满才有意义。
-   工具栏此刻还是隐藏的，先把 UI 点出来。 */
-const orientState = () =>
-  ev(`(() => {
-    const b=[...document.querySelectorAll('.mv-tool')].find(e=>/横屏|竖屏/.test(e.textContent));
-    const img=document.querySelector('.mv-slot:nth-child(2) .mv-image');
-    const stage=document.querySelector('.mv-stage');
-    const root=document.querySelector('.mv');
-    if(!b||!img||!stage||!root) return null;
-    const r=b.getBoundingClientRect();
-    const ib=img.getBoundingClientRect();
-    const sb=stage.getBoundingClientRect();
-    return {
-      label:b.textContent.trim(),
-      chrome:root.dataset.chrome,
-      natural:img.naturalWidth+'x'+img.naturalHeight,
-      x:r.left+r.width/2, y:r.top+r.height/2,
-      shownW:Math.round(ib.width), shownH:Math.round(ib.height),
-      stageW:Math.round(sb.width), stageH:Math.round(sb.height),
-    };
-  })()`);
+/* 底部工具栏不再有「横屏」按钮（旋转靠系统方向），这里确认工具栏里没有它，
+   并确认双指放大仍可用（铺满靠手势）。工具栏此刻隐藏，先把 UI 点出来。 */
 await tap(195, 430);
 await sleep(360);
-let orient = await orientState();
+const toolsInfo = await ev(`(() => {
+  const root=document.querySelector('.mv');
+  if(!root) return null;
+  const labels=[...document.querySelectorAll('.mv-tool')].map(e=>e.textContent.trim());
+  return { chrome: root.dataset.chrome, labels };
+})()`);
 check(
-  "竖屏时照片完整显示不铺满",
-  !!orient &&
-    orient.label === "横屏" &&
-    orient.chrome === "on" &&
-    orient.shownH < orient.stageH * 0.9,
-  JSON.stringify(orient),
+  "工具栏没有横屏按钮",
+  !!toolsInfo && toolsInfo.chrome === "on" &&
+    !toolsInfo.labels.some((t) => /横屏|竖屏/.test(t)),
+  JSON.stringify(toolsInfo),
 );
-if (orient) {
-  await tap(orient.x, orient.y);
-  await sleep(420);
-  const filled = await orientState();
-  check(
-    "切到横屏后照片铺满屏幕（有裁边）",
-    !!filled &&
-      filled.label === "竖屏" &&
-      filled.shownW >= filled.stageW * 0.99 &&
-      filled.shownH >= filled.stageH * 0.99,
-    JSON.stringify(filled),
-  );
-  if (filled) {
-    await tap(filled.x, filled.y);
-    await sleep(420);
-    const back = await orientState();
-    check(
-      "再点一次回到竖屏完整显示",
-      !!back && back.label === "横屏" && back.shownH < back.stageH * 0.9,
-      JSON.stringify(back),
-    );
-    /* 还原成沉浸态：后面的用例按"UI 隐藏"的前提写 */
-    if (back?.chrome === "on") {
-      await tap(195, 430);
-      await sleep(320);
-    }
-  }
+if (toolsInfo?.chrome === "on") {
+  await tap(195, 430);
+  await sleep(320);
 }
   const hiddenChrome = await ev(`(()=>{
     const viewer=document.querySelector('.mv');

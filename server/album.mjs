@@ -68,6 +68,8 @@ let sorted = [];
 const kindViews = new Map();
 /** 月份聚合计数，同上 */
 let monthView = null;
+/** 索引的派生计数：避免每次 status()/timeline 都遍历整张表 */
+const counts = { images: 0, videos: 0, from: 0, to: 0 };
 
 const state = {
   scan: {
@@ -131,16 +133,26 @@ function absOf(rel) {
   const abs = path.resolve(root, "." + raw);
   if (abs !== root && !abs.startsWith(root + path.sep))
     throw new Error("非法的路径访问");
-  let real;
-  try {
-    real = fs.realpathSync(abs);
-  } catch {
-    return abs;
-  }
   const mountReal = fs.realpathSync(root);
-  if (real !== mountReal && !real.startsWith(mountReal + path.sep))
-    throw new Error("非法的路径访问");
-  return real;
+  const inside = (real) =>
+    real === mountReal || real.startsWith(mountReal + path.sep);
+  let probe = abs;
+  const tail = [];
+  for (;;) {
+    try {
+      const real = fs.realpathSync(probe);
+      if (!inside(real)) throw new Error("非法的路径访问");
+      const joined = tail.length ? path.join(real, ...tail.reverse()) : real;
+      if (!inside(joined)) throw new Error("非法的路径访问");
+      return joined;
+    } catch (error) {
+      if (error?.message === "非法的路径访问") throw error;
+      const parent = path.dirname(probe);
+      if (parent === probe) throw new Error("非法的路径访问");
+      tail.push(path.basename(probe));
+      probe = parent;
+    }
+  }
 }
 
 function displayPath(abs) {
@@ -258,12 +270,26 @@ export async function setConfig(patch) {
 
 /* ------------------------------------------------------------------ 索引 */
 
+function recount() {
+  let images = 0;
+  let videos = 0;
+  for (const record of index.values()) {
+    if (record.k === "video") videos++;
+    else images++;
+  }
+  counts.images = images;
+  counts.videos = videos;
+  counts.to = sorted.length ? sorted[0].t : 0;
+  counts.from = sorted.length ? sorted[sorted.length - 1].t : 0;
+}
+
 function resort() {
   sorted = [...index.values()].sort(
     (a, b) => b.t - a.t || (a.p < b.p ? -1 : a.p > b.p ? 1 : 0),
   );
   kindViews.clear();
   monthView = null;
+  recount();
 }
 
 async function saveIndex() {
@@ -493,6 +519,14 @@ async function walk(startAbs, onFile) {
           if (item.isDirectory()) {
             dirs.push(abs);
           } else if (item.isFile() || item.isSymbolicLink()) {
+            if (item.isSymbolicLink()) {
+              /* 指向挂载点外的符号链接不纳入索引，避免扫描时读挂载外文件 */
+              try {
+                absOf(displayPath(abs));
+              } catch {
+                continue;
+              }
+            }
             await onFile(abs, item.name);
           }
         }
@@ -501,10 +535,18 @@ async function walk(startAbs, onFile) {
   }
 }
 
-/** 后台触发扫描，接口立即返回；进度看 status()。 */
-export function startScan() {
+/**
+ * 后台触发扫描，接口立即返回；进度看 status()。
+ * generateAfter=true 时（手动点「开始扫描」）扫完自动接着补齐预生成。
+ */
+export function startScan({ generateAfter = false } = {}) {
   if (state.scan.running) return state.scan;
-  void scan();
+  void scan().then((result) => {
+    if (!generateAfter) return;
+    if (result.error && !result.skipped?.length) return;
+    if (state.gen.running) return;
+    void generate();
+  });
   return state.scan;
 }
 
@@ -888,6 +930,26 @@ export function timeline({
   };
 }
 
+/** 目标路径是否落在管理员配置的相册根目录之内（按真实路径比对）。 */
+export function isInsideRoots(relPath) {
+  if (!config.roots.length) return false;
+  let abs;
+  try {
+    abs = absOf(relPath);
+  } catch {
+    return false;
+  }
+  return config.roots.some((root) => {
+    let rootAbs;
+    try {
+      rootAbs = absOf(root);
+    } catch {
+      return false;
+    }
+    return abs === rootAbs || abs.startsWith(rootAbs + path.sep);
+  });
+}
+
 /** 缩略图与 2K 预览：命中缓存直接回，缺失就现生成一张。 */
 export async function photo(relPath, width) {
   const wantPreview = Number(width) > config.thumbWidth;
@@ -910,12 +972,57 @@ export async function photo(relPath, width) {
     return null;
   }
   if (!made.cached) {
+    /* 按需生成也受容量上限约束：超限先淘汰最久未使用的缩略图缓存再写 */
+    if (state.cacheBytes >= config.maxBytes) {
+      await evictPreviewCache(target, root);
+      if (state.cacheBytes >= config.maxBytes) {
+        if (record) rememberFailure(record, "缓存已达上限");
+        return null;
+      }
+    }
     const size = await fileSize(made.file);
     state.cacheBytes += size;
     if (wantPreview) state.cachePreview += size;
     else state.cacheThumb += size;
   }
   return made;
+}
+
+/** 容量超限时淘汰一半相册预览缓存（只清 preview 目录，不动缩略图）。 */
+async function evictPreviewCache(_width, _root) {
+  const root = previewRoot();
+  const files = [];
+  let total = 0;
+  try {
+    const dirs = await fsp.readdir(root, { withFileTypes: true });
+    for (const dir of dirs) {
+      if (!dir.isDirectory()) continue;
+      const sub = path.join(root, dir.name);
+      for (const item of await fsp.readdir(sub, { withFileTypes: true })) {
+        if (!item.isFile()) continue;
+        const full = path.join(sub, item.name);
+        try {
+          const stat = await fsp.stat(full);
+          total += stat.size;
+          files.push({ full, size: stat.size, at: stat.atimeMs });
+        } catch {
+          /* 忽略 */
+        }
+      }
+    }
+  } catch {
+    return;
+  }
+  files.sort((a, b) => a.at - b.at);
+  let freed = 0;
+  const previewBudget = Math.max(0, config.maxBytes - state.cacheThumb);
+  for (const file of files) {
+    if (total - freed <= previewBudget * 0.5) break;
+    await fsp.rm(file.full, { force: true }).catch(() => {});
+    freed += file.size;
+  }
+  state.cachePreview = Math.max(0, state.cachePreview - freed);
+  state.cacheBytes = Math.max(0, state.cacheBytes - freed);
 }
 
 /**
@@ -932,18 +1039,6 @@ async function renderCached(relPath, record, width, root) {
 }
 
 export function status() {
-  let images = 0;
-  let videos = 0;
-  let from = 0;
-  let to = 0;
-  for (const record of index.values()) {
-    if (record.k === "video") videos++;
-    else images++;
-  }
-  if (sorted.length) {
-    to = sorted[0].t;
-    from = sorted[sorted.length - 1].t;
-  }
   return {
     enabled: config.enabled,
     roots: [...config.roots],
@@ -952,9 +1047,9 @@ export function status() {
     previewWidth: config.previewWidth,
     autoScanHours: config.autoScanHours,
     indexed: index.size,
-    images,
-    videos,
-    range: { from, to },
+    images: counts.images,
+    videos: counts.videos,
+    range: { from: counts.from, to: counts.to },
     scan: { ...state.scan },
     generate: { ...state.gen },
     cache: {
@@ -1000,9 +1095,9 @@ export function startAutoScan() {
     if (!config.enabled) return;
     if (state.scan.running) return;
     void scan().then((result) => {
-      /* 扫完接着补预生成，保证新照片的缩略图不会缺 */
-      if (!result.error && !state.gen.running && state.gen.finishedAt)
-        void generate();
+      /* 扫完接着补预生成，保证新照片的缩略图不会缺；
+         进程重启后的首次自动扫描 finishedAt 还是 0，同样要触发 */
+      if (!result.error && !state.gen.running) void generate();
     });
   };
   setTimeout(tick, 90_000);

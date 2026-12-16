@@ -290,8 +290,10 @@ check(
 check("相邻图已就位", v.sides === 2, `sides=${v.sides}`);
 check("顶栏单行压缩", parseFloat(v.headH) <= 52, `head=${v.headH}`);
 check(
-  "底栏四键",
-  v.tools.length === 4 && v.tools.some((t) => t.includes("详情")),
+  "底栏三键（横屏按钮已去掉）",
+  v.tools.length === 3 &&
+    v.tools.some((t) => t.includes("详情")) &&
+    !v.tools.some((t) => /横屏|竖屏/.test(t)),
   v.tools.join("/"),
 );
 

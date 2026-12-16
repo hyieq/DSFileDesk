@@ -7,8 +7,9 @@ import http from "node:http";
 import https from "node:https";
 import fs from "node:fs";
 import path from "node:path";
+import zlib from "node:zlib";
 import { fileURLToPath } from "node:url";
-import { handle, config, sweepTrash } from "./api.mjs";
+import { handle, config, initSecret, sweepTrash } from "./api.mjs";
 import {
   APP_CSP,
   applySecurityHeaders,
@@ -73,6 +74,16 @@ if (TLS_ENABLED) {
 /* 降权：监听端口、读配置、写缩略图缓存都以普通用户身份进行 */
 const dropped = dropPrivileges();
 
+/* 降权后立刻校验/补齐签名密钥：空或损坏的 secret 在这里重建，属主是运行用户 */
+try {
+  initSecret();
+} catch (error) {
+  console.error(
+    `[FnFileDesk] 签名密钥不可用（${error?.message || error}），请检查 FN_DATA 目录权限`,
+  );
+  process.exit(1);
+}
+
 /* 只有在真的提供 HTTPS 时才下发 HSTS，默认 180 天，FN_HSTS_MAX_AGE=0 关闭 */
 if (TLS_ENABLED) {
   const maxAge = process.env.FN_HSTS_MAX_AGE ?? 15552000;
@@ -116,7 +127,29 @@ function text(res, status, message) {
   res.end(message);
 }
 
+/* 已经压缩过的格式再压只是浪费 CPU */
+const COMPRESSIBLE = new Set([
+  ".html",
+  ".js",
+  ".mjs",
+  ".css",
+  ".json",
+  ".svg",
+  ".map",
+  ".txt",
+  ".xml",
+]);
+
+/** 静态文件压缩结果缓存：key 为「路径 + mtime + size + 编码」，返回压缩后的缓冲。 */
+const compressedCache = new Map();
+const COMPRESSED_CACHE_MAX = 64;
+
 function serveStatic(req, res) {
+  if (req.method !== "GET" && req.method !== "HEAD") {
+    res.writeHead(405, { Allow: "GET, HEAD" });
+    res.end();
+    return;
+  }
   let pathname;
   try {
     pathname = decodeURIComponent(
@@ -133,15 +166,53 @@ function serveStatic(req, res) {
     text(res, 403, "Forbidden");
     return;
   }
+  let stat = null;
   try {
-    if (fs.statSync(file).isDirectory()) file = path.join(file, "index.html");
+    stat = fs.statSync(file);
+    if (stat.isDirectory()) {
+      file = path.join(file, "index.html");
+      stat = fs.statSync(file);
+    }
   } catch {
     if (path.extname(pathname)) {
       text(res, 404, "文件不存在");
       return;
     }
     file = path.join(DIST, "index.html");
+    try {
+      stat = fs.statSync(file);
+    } catch {
+      text(res, 404, "页面不存在");
+      return;
+    }
   }
+  if (!stat.isFile()) {
+    text(res, 404, "文件不存在");
+    return;
+  }
+
+  const ext = path.extname(file).toLowerCase();
+  const immutable = pathname.startsWith("/assets/");
+  const etag = `"${stat.size.toString(36)}-${Math.floor(stat.mtimeMs).toString(36)}"`;
+  const cacheControl = immutable
+    ? "public, max-age=31536000, immutable"
+    : "no-cache";
+  const baseHeaders = {
+    "Content-Type": MIME[ext] || "application/octet-stream",
+    "Cache-Control": cacheControl,
+    ETag: etag,
+    "Last-Modified": stat.mtime.toUTCString(),
+  };
+  applySecurityHeaders(res, ext === ".html" ? APP_CSP : "");
+
+  /* 协商缓存：资源没变就直接 304，省掉整包重传 */
+  const inm = req.headers["if-none-match"];
+  if (inm && inm === etag) {
+    res.writeHead(304, baseHeaders);
+    res.end();
+    return;
+  }
+
   let body;
   try {
     body = fs.readFileSync(file);
@@ -149,17 +220,44 @@ function serveStatic(req, res) {
     text(res, 404, "页面不存在");
     return;
   }
-  const ext = path.extname(file).toLowerCase();
-  const immutable = pathname.startsWith("/assets/");
-  applySecurityHeaders(res, ext === ".html" ? APP_CSP : "");
-  res.writeHead(200, {
-    "Content-Type": MIME[ext] || "application/octet-stream",
-    "Content-Length": body.length,
-    "Cache-Control": immutable
-      ? "public, max-age=31536000, immutable"
-      : "no-cache",
-  });
-  res.end(body);
+
+  const accepts = String(req.headers["accept-encoding"] || "").toLowerCase();
+  const wanted = !COMPRESSIBLE.has(ext) || body.length < 1024
+    ? ""
+    : accepts.includes("br")
+      ? "br"
+      : accepts.includes("gzip")
+        ? "gzip"
+        : "";
+  const cacheKey = `${file}|${stat.mtimeMs}|${stat.size}|${wanted}`;
+  let variant = compressedCache.get(cacheKey);
+  if (!variant) {
+    const encoded =
+      wanted === "br"
+        ? zlib.brotliCompressSync(body)
+        : wanted === "gzip"
+          ? zlib.gzipSync(body)
+          : body;
+    variant = { encoding: wanted, buffer: encoded };
+    if (compressedCache.size >= COMPRESSED_CACHE_MAX) {
+      const oldest = compressedCache.keys().next().value;
+      if (oldest) compressedCache.delete(oldest);
+    }
+    compressedCache.set(cacheKey, variant);
+  }
+
+  const headers = {
+    ...baseHeaders,
+    "Content-Length": variant.buffer.length,
+  };
+  if (COMPRESSIBLE.has(ext)) headers["Vary"] = "Accept-Encoding";
+  if (variant.encoding) headers["Content-Encoding"] = variant.encoding;
+  res.writeHead(200, headers);
+  if (req.method === "HEAD") {
+    res.end();
+    return;
+  }
+  res.end(variant.buffer);
 }
 
 function onRequest(req, res) {
@@ -180,6 +278,18 @@ function onRequest(req, res) {
   }
 }
 
+/**
+ * 慢速/挂起连接保护，避免少数客户端长期占用连接与 fd：
+ *   headersTimeout  等待请求头的最长时间（Node 默认 60s，这里收紧到 60s 保持兼容）
+ *   requestTimeout  整个请求的最长处理时间（大文件下载由流式写出决定，这里只兜底）
+ *   keepAliveTimeout 空闲长连接回收
+ * 上传/下载可能持续数分钟，requestTimeout 默认 0（不限制）由各路由自行处理。
+ */
+const SERVER_TIMEOUTS = {
+  headersTimeout: 60_000,
+  keepAliveTimeout: 65_000,
+};
+
 const server = TLS_ENABLED
   ? https.createServer(
       {
@@ -190,6 +300,8 @@ const server = TLS_ENABLED
       onRequest,
     )
   : http.createServer(onRequest);
+server.headersTimeout = SERVER_TIMEOUTS.headersTimeout;
+server.keepAliveTimeout = SERVER_TIMEOUTS.keepAliveTimeout;
 
 /* 证书热加载：acme.sh 续期后自动生效，检查间隔默认 60s（FN_TLS_RELOAD_MS 可调） */
 if (TLS_ENABLED) {
